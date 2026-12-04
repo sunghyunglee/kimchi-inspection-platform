@@ -1,0 +1,28 @@
+# 원본 김치 사진 · 데이터는 Git 에 올리지 않습니다 (팀 프로젝트에서 제공받은 데이터)
+# ── 사진: 어느 폴더든 금지 ──
+*.jpg
+*.jpeg
+*.png
+*.bmp
+**/이물검출_학습데이터*/images/
+# 프로그램 화면 캡처 (문서용, 원본 사진은 블러 처리)
+!docs/images/*.png
+
+# ── 데이터: RAW · WORK · FINAL 모두 로컬에만 둠 ──
+data/
+manifests/
+
+# ── 보고서: 실행마다 생기는 결과 파일 ──
+reports/validation_*.csv
+reports/merge_conflicts.csv
+
+# ── 모델 가중치 ──
+*.pt
+
+# ── 용량 · 개인 설정 ──
+*.zip
+settings.json
+*:Zone.Identifier
+__pycache__/
+*.pyc
+.venv/
