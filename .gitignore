@@ -38,3 +38,7 @@ Thumbs.db
 *.bin
 *.onnx
 *.safetensors
+
+# YOLO training (data/outputs 는 로컬에만)
+yolo/training/data/
+yolo/training/outputs/
