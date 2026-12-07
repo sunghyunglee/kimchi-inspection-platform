@@ -1,0 +1,14 @@
+# 데이터·결과물 (NDA, GitHub에 올리지 않음)
+data/
+outputs/
+*.jpg
+*.jpeg
+*.png
+*.pt
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/

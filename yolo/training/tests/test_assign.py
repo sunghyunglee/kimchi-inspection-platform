@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from split.assign import make_split
-from split.index import Image
+from split.index import Image, merge_sessions
 
 SETS = ["train", "val", "test", "bridge"]
 
@@ -64,3 +64,25 @@ def test_same_result_every_time():
 def test_impossible_rules_stop():
     with pytest.raises(ValueError):
         make_split(fake_sessions(), fake_cfg(bridge_images=100))
+
+
+def test_merged_train_only_session_goes_to_train():
+    sessions = merge_sessions(fake_sessions(), [["A", "T"]])       # T(Train 고정)와 합친 A도 Train
+    a = make_split(sessions, fake_cfg())["assignment"]
+    assert {a[i.name] for i in sessions["A+T"]} == {"train"}
+
+
+def test_train_or_bridge_session_never_in_val_or_test():
+    for s in "ABCD":
+        a = make_split(fake_sessions(), fake_cfg(train_or_bridge_sessions=[s]))["assignment"]
+        assert {a[i.name] for i in fake_sessions()[s]} <= {"train", "bridge"}
+
+
+def test_val_range_and_fixed_piece_sizes():
+    sizes = {"train": 1, "val": 1, "test": 1, "bridge": 1}
+    result = make_split(fake_sessions(), fake_cfg(val_images=[5, 8], piece_sizes=sizes))
+    count = {k: sum(1 for v in result["assignment"].values() if v == k) for k in SETS}
+    assert 5 <= count["val"] <= 8
+    assert result["piece_sizes"] == sizes
+    with pytest.raises(ValueError):
+        make_split(fake_sessions(), fake_cfg(piece_sizes={"train": 1, "val": 1, "test": 1, "bridge": 2}))

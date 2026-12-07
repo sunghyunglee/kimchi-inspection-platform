@@ -2,6 +2,9 @@
 
 선택 기준(순서대로): 1) Val·Test를 통틀어 평가 Class별 최소 박스 수가 가장 큰 배치
 2) Val의 Class별 최소 박스 수가 큰 배치  3) Train 장수가 큰 배치  4) 동점이면 seed로 선택
+
+선택 규칙(설정에 있을 때만): train_or_bridge_sessions(Train 쪽과 같은 소품 쌍이 알려진 세션은 Val·Test 금지),
+val_images(Val 장수 범위), piece_sizes(조각 크기를 미리 정함)
 """
 import itertools
 
@@ -61,7 +64,7 @@ def make_split(sessions: dict[str, list[Image]], cfg: dict) -> dict:
         raise ValueError("파·고추 그룹 크기가 서로 다름 (같은 크기로 나누는 규칙)")
     group_size = group_sizes.pop()
 
-    fixed = list(rules["train_only_sessions"])
+    fixed = [s for s in sorted(sessions) if set(s.split("+")) & set(rules["train_only_sessions"])]  # 합친 묶음 포함
     free = [s for s in sorted(sessions) if s not in fixed and s != rules["piece_session"]]
 
     total_images = sum(len(v) for v in sessions.values())
@@ -83,6 +86,7 @@ def make_split(sessions: dict[str, list[Image]], cfg: dict) -> dict:
         empties[:, TRAIN] += sum(1 for i in sessions[s] if not i.boxes)
 
     lo, hi = rules["test_images"]
+    val_lo, val_hi = rules.get("val_images", [0, total_images])
     train_min = rules["train_min_ratio_non_bridge"] * (total_images - rules["bridge_images"])
     box_min = rules["train_min_box_ratio"] * total_boxes
 
@@ -94,17 +98,30 @@ def make_split(sessions: dict[str, list[Image]], cfg: dict) -> dict:
             & (empties[:, BRIDGE] >= rules["min_empty_images"]["bridge"])
             & (size[:, BRIDGE] + add_lo <= rules["bridge_images"]) & (size[:, BRIDGE] + add_hi >= rules["bridge_images"])
             & (size[:, TEST] + add_lo <= hi) & (size[:, TEST] + add_hi >= lo))
+    for s in rules.get("train_or_bridge_sessions", []):
+        if s not in free:
+            raise ValueError(f"train_or_bridge_sessions의 {s}가 자유 세션이 아님")
+        keep &= ~np.isin(codes[:, free.index(s)], [VAL, TEST])
     index = np.flatnonzero(keep)
     size, boxes = size[index], boxes[index]
 
     candidates = []
-    for sizes in piece_sizes(group_size, rules["piece_min"], len(sets)):
+    if "piece_sizes" in rules:
+        fixed_sizes = tuple(int(rules["piece_sizes"][k]) for k in sets)
+        if sum(fixed_sizes) != group_size or min(fixed_sizes) < rules["piece_min"]:
+            raise ValueError("piece_sizes의 합이 그룹 크기와 다르거나 piece_min보다 작음")
+        size_options = [fixed_sizes]
+    else:
+        size_options = list(piece_sizes(group_size, rules["piece_min"], len(sets)))
+
+    for sizes in size_options:
         cuts = {g: cut_pieces(imgs, sizes) for g, imgs in piece.items()}
         add_size = np.array([sum(len(cuts[g][k]) for g in cuts) for k in range(len(sets))])
         add_box = np.array([sum(class_counts(cuts[g][k], classes) for g in cuts) for k in range(len(sets))])
         tot_size = size + add_size
         tot_box = boxes + add_box
         ok = ((tot_size[:, BRIDGE] == rules["bridge_images"]) & (tot_size[:, TEST] >= lo) & (tot_size[:, TEST] <= hi)
+              & (tot_size[:, VAL] >= val_lo) & (tot_size[:, VAL] <= val_hi)
               & (tot_size[:, TRAIN] >= train_min) & np.all(tot_box[:, TRAIN] >= box_min, axis=1))
         for i in np.flatnonzero(ok):
             val_min = int(tot_box[i, VAL].min())

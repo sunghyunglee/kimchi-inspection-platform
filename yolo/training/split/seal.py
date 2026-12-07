@@ -1,6 +1,6 @@
 """분할 결과 저장·봉인과 가드 로더.
 
-- 봉인은 누수 검사 7가지가 모두 0일 때만 한다. 이미 봉인된 폴더는 덮어쓰지 않는다(다시 나누지 않음).
+- 봉인은 누수 검사 7가지가 모두 0일 때만 한다(5번은 사람 판정 반영 후 값, split/review.py). 이미 봉인된 폴더는 덮어쓰지 않는다(다시 나누지 않음).
 - Test·Bridge 목록은 open_set()으로만 연다. 열 때마다 access_log.csv에 남기고, 한도(기본 1회)를 넘으면 멈춘다.
 - 목록 파일이 봉인 때와 달라졌으면(SHA-256 불일치) 열지 않는다.
 """
@@ -17,13 +17,27 @@ LOG_FILE = "access_log.csv"
 REQUIRED_CHECKS = {"1_session_overlap", "2_filename_overlap", "3_md5", "4_phash", "5_crop",
                    "6_class4_boxes", "7_total_mismatch"}
 
+KNOWN_LEAK_FIELDS = ("class", "image_a", "set_a", "box_a", "image_b", "set_b", "box_b")
+
 
 def list_hash(names: list[str]) -> str:
     return hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
 
 
-def seal_split(images: list[Image], assignment: dict[str, str], checks: dict[str, int], out_dir: Path, cfg: dict) -> dict:
-    """검사가 모두 0이면 세트별 목록·전체 CSV·seal.json을 쓴다."""
+def reference_exclude(known_leak: list[dict], sets: list[str]) -> dict[str, list[str]]:
+    """세트별로, 알려진 같음 쌍에 들어 있는 사진(Train 제외). 그 세트를 열 때 참고 점수에서만 뺀다."""
+    return {s: sorted({r[f"image_{x}"] for r in known_leak for x in "ab" if r[f"set_{x}"] == s})
+            for s in sets if s != "train"}
+
+
+def seal_split(images: list[Image], assignment: dict[str, str], checks: dict[str, int], out_dir: Path, cfg: dict,
+               known_leak: list[dict] | None = None) -> dict:
+    """검사가 모두 0이면 세트별 목록·전체 CSV·seal.json을 쓴다.
+
+    known_leak: 사람이 같음으로 판정했지만 허용된 세트 사이(예: Train–Bridge)의 쌍. seal.json에 한계로 남기고,
+    그 세트를 열 때 참고 점수에서 뺄 사진 목록(reference_exclude)도 미리 적어 둔다.
+    """
+    known_leak = known_leak or []
     if set(checks) != REQUIRED_CHECKS:
         raise ValueError(f"누수 검사 7가지 결과가 모두 있어야 봉인함 (빠짐: {sorted(REQUIRED_CHECKS - set(checks))})")
     bad = {k: v for k, v in checks.items() if v}
@@ -50,6 +64,8 @@ def seal_split(images: list[Image], assignment: dict[str, str], checks: dict[str
         "list_sha256": {s: list_hash(v) for s, v in by_set.items()},
         "checks": checks,
         "open_limit": cfg["seal"]["open_limit"],
+        "known_leak": [{k: r[k] for k in KNOWN_LEAK_FIELDS} for r in known_leak],
+        "reference_exclude": reference_exclude(known_leak, cfg["sets"]),
     }
     (out_dir / SEAL_FILE).write_text(json.dumps(seal, ensure_ascii=False, indent=2), encoding="utf-8")
     return seal

@@ -1,7 +1,9 @@
 """가짜 데이터로 split/index.py를 검사한다 (실제 데이터는 쓰지 않음)."""
+from pathlib import Path
+
 import pytest
 
-from split.index import assign_sessions, load_images, read_label
+from split.index import Image, assign_sessions, load_images, merge_sessions, read_label
 
 HEADER = "image_name,label_relative_path,scene_type\n"
 
@@ -53,3 +55,16 @@ def test_duplicate_name_rejected(tmp_path):
     manifest.write_text(manifest.read_text(encoding="utf-8") + "250410_100000000001.jpg,labels/250410_100000000001.txt,a\n", encoding="utf-8")
     with pytest.raises(ValueError):
         load_images(manifest)
+
+
+def test_merge_sessions():
+    mk = lambda n, s: Image(n, Path("x.txt"), "a", [], s)
+    sessions = {"S01": [mk("a1", "S01")], "S02": [mk("b1", "S02"), mk("b2", "S02")], "S03": [mk("c1", "S03")]}
+    merged = merge_sessions(sessions, [["S03", "S01"]])
+    assert {k: len(v) for k, v in merged.items()} == {"S01+S03": 2, "S02": 2}
+    assert {i.session for i in merged["S01+S03"]} == {"S01+S03"}
+    assert merge_sessions(sessions, []) == sessions
+    with pytest.raises(ValueError):
+        merge_sessions(sessions, [["S01", "S09"]])                 # 없는 세션
+    with pytest.raises(ValueError):
+        merge_sessions(sessions, [["S01", "S02"], ["S02", "S03"]])  # 두 묶음에 들어감

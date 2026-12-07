@@ -3,3 +3,4 @@ numpy>=1.26
 pytest>=8.0
 pillow>=10.0
 imagehash>=4.3
+ultralytics>=8.4.229

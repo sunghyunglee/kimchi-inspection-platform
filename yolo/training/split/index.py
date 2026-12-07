@@ -62,3 +62,23 @@ def assign_sessions(images: list[Image], gap_minutes: int) -> dict[str, list[Ima
         sessions.setdefault(img.session, []).append(img)
         prev = t
     return sessions
+
+
+def merge_sessions(sessions: dict[str, list[Image]], groups: list[list[str]]) -> dict[str, list[Image]]:
+    """사진 검사로 같은 실물이 확인된 세션들을 한 묶음으로 합친다. 묶음 이름은 'S03+S12'처럼 붙인다.
+
+    합치기만 하고 쪼개지 않는다. 없는 세션이나 두 묶음에 들어간 세션이 있으면 멈춘다.
+    """
+    listed = [s for g in groups for s in g]
+    unknown = sorted(set(listed) - set(sessions))
+    if unknown:
+        raise ValueError(f"없는 세션: {unknown}")
+    if len(listed) != len(set(listed)):
+        raise ValueError("한 세션이 두 묶음에 들어 있음")
+    merged = {s: imgs for s, imgs in sessions.items() if s not in listed}
+    for group in groups:
+        name = "+".join(sorted(group))
+        merged[name] = sorted((img for s in group for img in sessions[s]), key=lambda i: i.name)
+        for img in merged[name]:
+            img.session = name
+    return dict(sorted(merged.items()))
