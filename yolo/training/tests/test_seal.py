@@ -55,3 +55,14 @@ def test_changed_list_is_not_opened(tmp_path):
     with pytest.raises(ValueError):
         open_set("bridge", tmp_path, "TensorRT FP16 평가")
     assert not (tmp_path / "access_log.csv").exists()
+
+
+def test_known_leak_is_recorded_with_reference_exclude(tmp_path):
+    images, a, cfg = setup()
+    bridge = next(n for n, s in a.items() if s == "bridge")
+    train = next(n for n, s in a.items() if s == "train")
+    known = [{"check": "5_crop", "class": 1, "distance": 8, "image_a": bridge, "set_a": "bridge", "box_a": 0,
+              "image_b": train, "set_b": "train", "box_b": 1}]
+    seal = seal_split(images, a, CLEAN, tmp_path, cfg, known)
+    assert seal["known_leak"][0]["image_a"] == bridge
+    assert seal["reference_exclude"] == {"val": [], "test": [], "bridge": [bridge]}

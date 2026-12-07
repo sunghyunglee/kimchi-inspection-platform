@@ -1,7 +1,7 @@
 """split 실행: 배정 → 누수 검사 → (--seal일 때만) 봉인.
 
 python -m split.run          배정과 누수 검사만 한다. 아무것도 봉인하지 않는다.
-python -m split.run --seal   누수 검사 7가지가 모두 0일 때만 봉인한다.
+python -m split.run --seal   누수 검사 7가지가 모두 0일 때만 봉인한다. (5번은 판정 파일 반영 후 값)
 원본 사진 폴더(image_check.images_dir)가 없으면 사진 검사 3·4·5는 대기로 두고, 봉인도 하지 않는다.
 """
 import argparse
@@ -11,8 +11,9 @@ import sys
 from split.assign import make_split
 from split.config import load_config, project_path
 from split.image_check import image_checks
-from split.index import Image, assign_sessions, load_images
+from split.index import Image, assign_sessions, load_images, merge_sessions
 from split.leak_check import label_checks
+from split.review import apply_review, load_review
 from split.seal import seal_split
 
 
@@ -34,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     images = load_images(project_path(cfg["paths"]["manifest"]))
-    sessions = assign_sessions(images, cfg["session"]["gap_minutes"])
+    sessions = merge_sessions(assign_sessions(images, cfg["session"]["gap_minutes"]), cfg["session"].get("merge", []))
     result = make_split(sessions, cfg)
     assignment = result["assignment"]
     out_dir = project_path(cfg["paths"]["output_dir"])
@@ -48,9 +49,15 @@ def main(argv: list[str] | None = None) -> int:
     checks = label_checks(images, sessions, assignment, cfg)
     images_dir = project_path(cfg["image_check"]["images_dir"])
     pairs_path = out_dir / "leak_pairs.csv"
+    known: list[dict] = []
     if images_dir.is_dir():
         pairs_path.unlink(missing_ok=True)           # 이전 실행의 의심 쌍 목록이 남지 않게
         counts, rows = image_checks(images, assignment, images_dir, cfg)
+        review_cfg = cfg["image_check"].get("review")
+        if review_cfg:
+            review = load_review(project_path(review_cfg["file"]))
+            counts["5_crop"], known = apply_review(rows, review, review_cfg["allow_same_sets"])
+            print(f"5번 판정 반영: 판정 {len(review)}쌍, 한계로 기록 {len(known)}쌍, 판정 안 됨·봉인 막음 {counts['5_crop']}쌍")
         checks.update(counts)
         if rows:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -67,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         print("봉인 안 함 (--seal 없이 실행)")
         return 0
     try:
-        seal = seal_split(images, assignment, checks, out_dir, cfg)
+        seal = seal_split(images, assignment, checks, out_dir, cfg, known)
     except (ValueError, FileExistsError) as e:
         print("봉인 안 함:", e)
         return 1

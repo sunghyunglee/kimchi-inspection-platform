@@ -1,0 +1,9 @@
+class,image_a,box_a,image_b,box_b,verdict,reviewed_by,note
+2,250411_135120060204.jpg,4,250424_134742403318.jpg,2,different,Sung Hyung Lee,굵기 다름 (v3 판정 그대로)
+2,250411_135120060204.jpg,4,250513_020943104521.jpg,3,different,Sung Hyung Lee,한쪽 나뭇잎처럼 보임 (v3 판정 그대로)
+2,250411_153351252246.jpg,4,250513_015643998868.jpg,3,different,Sung Hyung Lee,같은 나뭇가지 종류지만 색상 다름
+2,250411_160944442902.jpg,2,250513_021015212241.jpg,0,different,Sung Hyung Lee,같은 나뭇가지 종류지만 색상 다름
+3,250411_133144794149.jpg,3,250513_021539913227.jpg,1,different,Sung Hyung Lee,색상 다름 (v3 판정 그대로)
+3,250411_133502277094.jpg,3,250424_155415756891.jpg,2,different,Sung Hyung Lee,색상 다름 (v3 판정 그대로)
+3,250411_153351252246.jpg,1,250424_154322097228.jpg,1,same,Sung Hyung Lee,같은 벌레 소품 S07-S10
+3,250411_154123030062.jpg,4,250513_021615909822.jpg,2,same,Sung Hyung Lee,같은 벌레 소품 S07-S12 (배경만 다름: 김치 / 배경 없음)
