@@ -16,6 +16,8 @@ class AIModel(models.Model):
 
     class Meta:
         db_table = "ai_model"
+        verbose_name = "AI 모델"
+        verbose_name_plural = "AI 모델"
         constraints = [
             # CK-04
             models.UniqueConstraint(
@@ -49,6 +51,8 @@ class RawInferenceLog(models.Model):
 
     class Meta:
         db_table = "raw_inference_log"
+        verbose_name = "AI 원천 응답 로그"
+        verbose_name_plural = "AI 원천 응답 로그"
         constraints = [
             # CK-08
             models.UniqueConstraint(

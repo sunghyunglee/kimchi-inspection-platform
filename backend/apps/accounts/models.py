@@ -32,6 +32,8 @@ class User(AbstractUser):
 
     class Meta:
         db_table = "accounts_user"
+        verbose_name = "사용자 정보"
+        verbose_name_plural = "사용자 정보"
         constraints = [
             # CK-01
             models.CheckConstraint(
