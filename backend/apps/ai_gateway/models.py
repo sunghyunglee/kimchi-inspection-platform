@@ -27,3 +27,48 @@ class AIModel(models.Model):
 
     def __str__(self):
         return self.model_key
+
+
+class RawInferenceLog(models.Model):
+    """
+    AI 원천 응답 로그
+    """
+
+    job = models.ForeignKey(
+        "inspections.InspectionJob",
+        on_delete=models.PROTECT,
+        related_name="raw_logs",
+        verbose_name="요청",
+    )
+    attempt_no = models.IntegerField("시도번호")
+    request_payload = models.JSONField("요청본문")
+    response_payload = models.JSONField("응답본문", null=True, blank=True)
+    http_status = models.IntegerField("HTTP상태코드", null=True, blank=True)
+    requested_at = models.DateTimeField("요청일시")
+    received_at = models.DateTimeField("수신일시")
+
+    class Meta:
+        db_table = "raw_inference_log"
+        constraints = [
+            # CK-08
+            models.UniqueConstraint(
+                fields=["job", "attempt_no"],
+                name="uq_raw_inference_log_job_attempt",
+            ),
+            # CK-09
+            models.CheckConstraint(
+                condition=models.Q(attempt_no__range=(1, 4))
+                & (
+                    models.Q(http_status__isnull=True)
+                    | models.Q(http_status__range=(100, 599))
+                ),
+                name="ck_raw_inference_log_attempt_http",
+            ),
+        ]
+        indexes = [
+            # IX-05
+            models.Index(fields=["received_at"], name="ix_raw_log_received"),
+        ]
+
+    def __str__(self):
+        return f"{self.job_id}-{self.attempt_no}"
