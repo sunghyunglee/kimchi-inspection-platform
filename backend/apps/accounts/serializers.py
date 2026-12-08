@@ -17,11 +17,11 @@ class UserSerializer(serializers.ModelSerializer):
             "id",
             "username",
             "email",
-            "created_at",
+            "date_joined",
         ]
         read_only_fields = [
             "id",
-            "created_at",
+            "date_joined",
         ]
 
 
@@ -50,11 +50,11 @@ class SignupSerializer(serializers.ModelSerializer):
             "email",
             "password",
             "password_confirm",
-            "created_at",
+            "date_joined",
         ]
         read_only_fields = [
             "id",
-            "created_at",
+            "date_joined",
         ]
 
     def validate(self, attrs):

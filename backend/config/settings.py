@@ -35,6 +35,7 @@ INSTALLED_APPS = [
     "rest_framework",
     # apps
     "apps.accounts",
+    "apps.devices",
     "apps.ai_gateway",
 ]
 
