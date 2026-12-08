@@ -15,6 +15,17 @@ class JobStatus(models.TextChoices):
     FAILED = "FAILED", "실패"
 
 
+class Decision(models.TextChoices):
+    OK = "OK", "정상"
+    NG = "NG", "불량"
+    UNKNOWN = "UNKNOWN", "판정불가"
+
+
+class ReviewDecision(models.TextChoices):
+    OK = "OK", "정상"
+    NG = "NG", "불량"
+
+
 class InspectionSession(models.Model):
     """
     검사 가동 세션
@@ -48,6 +59,8 @@ class InspectionSession(models.Model):
 
     class Meta:
         db_table = "inspection_session"
+        verbose_name = "검사 가동 세션"
+        verbose_name_plural = "검사 가동 세션"
         constraints = [
             # CK-05
             models.CheckConstraint(
@@ -109,6 +122,8 @@ class InspectionJob(models.Model):
 
     class Meta:
         db_table = "inspection_job"
+        verbose_name = "검사 요청"
+        verbose_name_plural = "검사 요청"
         constraints = [
             # CK-07
             models.CheckConstraint(
@@ -131,3 +146,185 @@ class InspectionJob(models.Model):
 
     def __str__(self):
         return str(self.request_key)
+
+
+class InferenceEvent(models.Model):
+    """
+    검사 결과
+    """
+
+    job = models.OneToOneField(
+        InspectionJob,
+        on_delete=models.PROTECT,
+        related_name="event",
+        verbose_name="요청",
+    )
+    ai_model = models.ForeignKey(
+        "ai_gateway.AIModel",
+        on_delete=models.PROTECT,
+        related_name="events",
+        verbose_name="AI모델",
+    )
+    frame_ref = models.CharField("프레임경로", max_length=255)
+    predicted_label = models.CharField("예측라벨", max_length=50)
+    max_confidence = models.FloatField("최고신뢰도", null=True, blank=True)
+    decision = models.CharField("AI판정", max_length=8, choices=Decision.choices)
+    rule_version = models.CharField("판정규칙버전", max_length=20)
+    detect_count = models.IntegerField("검출수")
+    reasons = models.JSONField("판정근거", blank=True, default=list)
+    captured_at = models.DateTimeField("촬영일시")
+    recorded_at = models.DateTimeField("기록일시", auto_now_add=True)
+    updated_at = models.DateTimeField("수정일시", auto_now=True)
+
+    class Meta:
+        db_table = "inference_event"
+        verbose_name = "검사 결과"
+        verbose_name_plural = "검사 결과"
+        constraints = [
+            # CK-10
+            models.CheckConstraint(
+                condition=models.Q(decision__in=Decision.values)
+                & (
+                    models.Q(max_confidence__isnull=True)
+                    | models.Q(max_confidence__range=(0, 1))
+                )
+                & models.Q(detect_count__gte=0),
+                name="ck_inference_event_decision",
+            ),
+        ]
+        indexes = [
+            # IX-01
+            models.Index(fields=["captured_at"], name="ix_event_captured"),
+            # IX-02
+            models.Index(
+                fields=["decision", "captured_at"], name="ix_event_decision_captured"
+            ),
+        ]
+
+    def __str__(self):
+        return f"결과 {self.pk}"
+
+
+class DetectionResult(models.Model):
+    """
+    이물 검출 상세
+    """
+
+    inference_event = models.ForeignKey(
+        InferenceEvent,
+        on_delete=models.CASCADE,
+        related_name="detections",
+        verbose_name="검사결과",
+    )
+    class_id = models.IntegerField("클래스ID")
+    class_name = models.CharField("이물종류", max_length=50)
+    box_confidence = models.FloatField("박스신뢰도")
+    bbox = models.JSONField("박스좌표")
+
+    class Meta:
+        db_table = "detection_result"
+        verbose_name = "이물 검출 상세"
+        verbose_name_plural = "이물 검출 상세"
+        constraints = [
+            # CK-11
+            models.CheckConstraint(
+                condition=models.Q(box_confidence__range=(0, 1)),
+                name="ck_detection_result_confidence",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.inference_event_id}-{self.class_name}"
+
+
+class ManualReview(models.Model):
+    """
+    육안 재검수
+    """
+
+    inference_event = models.OneToOneField(
+        InferenceEvent,
+        on_delete=models.PROTECT,
+        related_name="review",
+        verbose_name="검사결과",
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="reviews",
+        verbose_name="재검수자",
+    )
+    review_decision = models.CharField(
+        "재검수판정", max_length=8, choices=ReviewDecision.choices
+    )
+    note = models.TextField("비고", blank=True, default="")
+    reviewed_at = models.DateTimeField("검수일시", default=timezone.now)
+
+    class Meta:
+        db_table = "manual_review"
+        verbose_name = "육안 재검수"
+        verbose_name_plural = "육안 재검수"
+        constraints = [
+            # CK-12
+            models.CheckConstraint(
+                condition=models.Q(review_decision__in=ReviewDecision.values),
+                name="ck_manual_review_decision",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.inference_event_id}-{self.review_decision}"
+
+
+class DecisionCorrection(models.Model):
+    """
+    판정 정정
+    """
+
+    inference_event = models.ForeignKey(
+        InferenceEvent,
+        on_delete=models.PROTECT,
+        related_name="corrections",
+        verbose_name="검사결과",
+    )
+    corrected_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="corrections",
+        verbose_name="정정자",
+    )
+    before_decision = models.CharField(
+        "정정전판정", max_length=8, choices=ReviewDecision.choices
+    )
+    after_decision = models.CharField(
+        "정정후판정", max_length=8, choices=ReviewDecision.choices
+    )
+    correction_reason = models.CharField("정정사유", max_length=255)
+    corrected_at = models.DateTimeField("정정일시", default=timezone.now)
+
+    class Meta:
+        db_table = "decision_correction"
+        verbose_name = "판정 정정"
+        verbose_name_plural = "판정 정정"
+        constraints = [
+            # CK-18
+            models.CheckConstraint(
+                condition=models.Q(before_decision__in=ReviewDecision.values)
+                & models.Q(after_decision__in=ReviewDecision.values)
+                & ~models.Q(before_decision=models.F("after_decision"))
+                & ~models.Q(correction_reason=""),
+                name="ck_decision_correction_change",
+            ),
+        ]
+        indexes = [
+            # IX-06
+            models.Index(
+                fields=["inference_event", "corrected_at"],
+                name="ix_correction_event_corrected",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.inference_event_id}: {self.before_decision}→{self.after_decision}"
+        )

@@ -34,6 +34,8 @@ class Device(models.Model):
 
     class Meta:
         db_table = "device"
+        verbose_name = "카메라 장치"
+        verbose_name_plural = "카메라 장치"
         constraints = [
             # CK-02
             models.CheckConstraint(
