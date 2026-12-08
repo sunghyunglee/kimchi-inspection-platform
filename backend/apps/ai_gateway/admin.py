@@ -1,17 +1,14 @@
+from apps.common.admin import ReadOnlyModelAdmin
 from django.contrib import admin
 
-from .models import AIModel
+from .models import AIModel, RawInferenceLog
 
 
 @admin.register(AIModel)
-class AIModelAdmin(admin.ModelAdmin):
+class AIModelAdmin(ReadOnlyModelAdmin):
     list_display = ("model_key", "model_name", "model_version", "is_active")
 
-    def has_add_permission(self, request):
-        return False
 
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
+@admin.register(RawInferenceLog)
+class RawInferenceLogAdmin(ReadOnlyModelAdmin):
+    list_display = ("job", "attempt_no", "http_status", "requested_at", "received_at")
