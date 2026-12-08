@@ -48,7 +48,7 @@ class SignupAPIView(generics.CreateAPIView):
                 "id": user.id,
                 "username": user.username,
                 "email": user.email,
-                "created_at": user.created_at,
+                "date_joined": user.date_joined,
             },
             status=status.HTTP_201_CREATED,
         )
