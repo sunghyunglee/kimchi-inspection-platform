@@ -1,153 +1,106 @@
-const api = axios.create({
-    timeout: 10000,
-});
+// 모든 API 호출이 지나가는 공통 함수
+// - access 토큰을 Authorization 헤더에 붙인다
+// - 401(access 만료)이면 refresh로 1번 재발급하고 같은 요청을 다시 보낸다
+// - 재발급도 실패하면 로그아웃한다
+const ACCESS_TOKEN_KEY = "access_token";
+const REFRESH_TOKEN_KEY = "refresh_token";
+const LOGIN_URL = "/accounts/login/";
+const ROLE_LABELS = { WORKER: "작업자", ADMIN: "관리자" };
 
-// ------------------------------
-// 토큰 유틸 함수
-// ------------------------------
-function getAccessToken() {
-    return localStorage.getItem("access_token");
-}
+let refreshing = null; // 동시에 여러 요청이 401을 받아도 재발급은 1번만
 
-function getRefreshToken() {
-    return localStorage.getItem("refresh_token");
-}
-
-function setTokens(access, refresh = null) {
-    if (access) {
-        localStorage.setItem("access_token", access);
-    }
-    if (refresh) {
-        localStorage.setItem("refresh_token", refresh);
-    }
-}
-
-function clearTokens() {
-    localStorage.removeItem("access_token");
-    localStorage.removeItem("refresh_token");
-}
-
-// ------------------------------
-// 요청 인터셉터
-// access token 자동 첨부
-// ------------------------------
-api.interceptors.request.use(
-    function (config) {
-        const token = getAccessToken();
-
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
-        }
-
-        return config;
-    },
-    function (error) {
-        return Promise.reject(error);
-    }
-);
-
-// ------------------------------
-// refresh 중복 처리 방지
-// ------------------------------
-let isRefreshing = false;
-let failedQueue = [];
-
-function processQueue(error, token = null) {
-    failedQueue.forEach((promise) => {
-        if (error) {
-            promise.reject(error);
-        } else {
-            promise.resolve(token);
-        }
-    });
-
-    failedQueue = [];
-}
-
-// ------------------------------
-// 응답 인터셉터
-// 401이면 refresh 시도
-// ------------------------------
-api.interceptors.response.use(
-    function (response) {
+async function apiFetch(url, options = {}) {
+    const response = await fetch(url, withToken(options));
+    if (response.status !== 401) {
         return response;
-    },
-    async function (error) {
-        const originalRequest = error.config;
-
-        if (!error.response) {
-            return Promise.reject(error);
-        }
-
-        if (error.response.status === 401 && !originalRequest._retry) {
-            const refreshToken = getRefreshToken();
-
-            if (!refreshToken) {
-                clearTokens();
-                window.location.href = "/accounts/login/";
-                return Promise.reject(error);
-            }
-
-            if (isRefreshing) {
-                return new Promise(function (resolve, reject) {
-                    failedQueue.push({ resolve, reject });
-                })
-                .then((token) => {
-                    originalRequest.headers.Authorization = `Bearer ${token}`;
-                    return api(originalRequest);
-                })
-                .catch((err) => Promise.reject(err));
-            }
-
-            originalRequest._retry = true;
-            isRefreshing = true;
-
-            try {
-                const response = await axios.post("/accounts/api/token/refresh/", {
-                    refresh: refreshToken,
-                });
-
-                const newAccess = response.data.access;
-                setTokens(newAccess);
-
-                originalRequest.headers.Authorization = `Bearer ${newAccess}`;
-                processQueue(null, newAccess);
-
-                return api(originalRequest);
-            } catch (refreshError) {
-                processQueue(refreshError, null);
-                clearTokens();
-                window.location.href = "/accounts/login/";
-                return Promise.reject(refreshError);
-            } finally {
-                isRefreshing = false;
-            }
-        }
-
-        return Promise.reject(error);
     }
-);
+    if (!(await refreshToken())) {
+        logout();
+        return response;
+    }
+    return fetch(url, withToken(options));
+}
 
-// ------------------------------
-// 로그아웃 공통 처리
-// ------------------------------
-document.addEventListener("DOMContentLoaded", function () {
-    const logoutBtn = document.getElementById("logoutBtn");
+function withToken(options) {
+    const headers = new Headers(options.headers || {});
+    const access = localStorage.getItem(ACCESS_TOKEN_KEY);
+    if (access) {
+        headers.set("Authorization", `Bearer ${access}`);
+    }
+    if (options.body && !headers.has("Content-Type")) {
+        headers.set("Content-Type", "application/json");
+    }
+    return { ...options, headers };
+}
 
-    if (logoutBtn) {
-        logoutBtn.addEventListener("click", function () {
-            clearTokens();
-            alert("로그아웃 되었습니다.");
-            window.location.href = "/accounts/login/";
+function refreshToken() {
+    if (!refreshing) {
+        refreshing = requestNewAccess().finally(() => {
+            refreshing = null;
         });
     }
-});
+    return refreshing;
+}
 
-// 전역으로 사용 가능하게 등록
-window.api = api;
-window.authUtils = {
-    getAccessToken,
-    getRefreshToken,
-    setTokens,
-    clearTokens,
-};
+async function requestNewAccess() {
+    const refresh = localStorage.getItem(REFRESH_TOKEN_KEY);
+    if (!refresh) {
+        return false;
+    }
+    const response = await fetch("/api/v1/accounts/token/refresh/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh }),
+    });
+    if (!response.ok) {
+        return false;
+    }
+    const data = await response.json();
+    localStorage.setItem(ACCESS_TOKEN_KEY, data.access);
+    return true;
+}
+
+// 로그아웃: 브라우저의 토큰 2개를 지우고 로그인 화면으로 (서버 블랙리스트 없음)
+function logout() {
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+    window.location.href = LOGIN_URL;
+}
+
+// 화면 메시지 영역에 글자를 넣는다 (alert 대신, 사용자 값은 textContent로만)
+function showMessage(element, text, type = "error") {
+    element.textContent = text;
+    element.dataset.type = type;
+}
+
+// 로그인 뒤 화면 공통: 내 정보로 이름·역할을 표시하고 역할별 메뉴를 보인다
+// requiredRole 화면에 다른 역할이 오면 작업자 화면으로 보낸다 (실제 권한 검사는 API가 함)
+async function loadCurrentUser(requiredRole = null) {
+    if (!localStorage.getItem(ACCESS_TOKEN_KEY)) {
+        logout();
+        return null;
+    }
+    const response = await apiFetch("/api/v1/accounts/me/");
+    if (!response.ok) {
+        logout();
+        return null;
+    }
+    const me = await response.json();
+    if (requiredRole && me.role !== requiredRole) {
+        window.location.href = "/inspection/";
+        return null;
+    }
+    document.getElementById("userName").textContent =
+        `${me.full_name} (${ROLE_LABELS[me.role]})`;
+    document.querySelectorAll("[data-role]").forEach((element) => {
+        element.hidden = element.dataset.role !== me.role;
+    });
+    return me;
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    const logoutButton = document.getElementById("logoutButton");
+    if (logoutButton) {
+        logoutButton.addEventListener("click", logout);
+    }
+});

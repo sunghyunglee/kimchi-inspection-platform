@@ -266,3 +266,21 @@ class UserAdminPermissionTest(TestCase):
         self.assertTrue(self.pending.is_active)
         self.assertEqual(self.pending.role, UserRole.WORKER)
         self.assertFalse(self.pending.is_staff)
+
+
+class AuthPageTest(TestCase):
+    """로그인·회원가입 화면은 토큰 없이 열린다 (토큰 확인은 브라우저 JS에서 함)."""
+
+    def test_login_page(self):
+        response = self.client.get(reverse("login-page"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "accounts/login.html")
+        self.assertContains(response, 'id="loginForm"')
+        self.assertContains(response, "js/login.js")
+
+    def test_signup_page(self):
+        response = self.client.get(reverse("signup-page"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "accounts/signup.html")
+        self.assertContains(response, 'id="signupForm"')
+        self.assertContains(response, "js/signup.js")

@@ -1,3 +1,4 @@
+from django.views.generic import TemplateView
 from rest_framework import generics, permissions
 from rest_framework_simplejwt.views import TokenObtainPairView
 
@@ -41,3 +42,19 @@ class MeAPIView(generics.RetrieveAPIView):
 
     def get_object(self):
         return self.request.user
+
+
+class LoginPageView(TemplateView):
+    """
+    SCR-01 로그인 화면 (/accounts/login/)
+    """
+
+    template_name = "accounts/login.html"
+
+
+class SignupPageView(TemplateView):
+    """
+    SCR-01 회원가입 화면 (/accounts/signup/)
+    """
+
+    template_name = "accounts/signup.html"
