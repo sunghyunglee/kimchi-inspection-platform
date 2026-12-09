@@ -1,5 +1,4 @@
 # 평가 기준 (모든 실험 같은 값으로 비교한다. 바꾸면 이전 실험도 다시 평가)
-conf: 0.25            # 운영 conf 시작값. 최종 운영값은 R4에서 Val PR 곡선으로 정한다
+conf: 0.25            # 운영 conf 시작값. 최종 운영값은 나중에 Val PR 곡선으로 정한다
 match_iou: 0.5        # 같은 Class + IoU 0.5 이상이면 맞춤
-min_instances: 1      # 객체가 1개라도 있으면 점수 표시 (개수는 instances 칸에 함께 표시)
 size_bins_px: [16, 32]  # 실패 분석 크기 구간 (학습 입력 기준 px): small < 16 ≤ medium < 32 ≤ large

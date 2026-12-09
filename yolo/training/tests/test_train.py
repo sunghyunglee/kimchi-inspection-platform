@@ -23,7 +23,7 @@ def dataset(tmp_path):
 
 
 def write_config(tmp_path, cfg):
-    path = tmp_path / "r0.yaml"
+    path = tmp_path / "baseline.yaml"
     path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     return path
 

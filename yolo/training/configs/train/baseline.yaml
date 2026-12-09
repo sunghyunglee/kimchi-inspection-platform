@@ -1,0 +1,11 @@
+# 베이스라인 (split_v1). 모델·입력 크기는 개선 단계에서도 고정: yolo11n · 640
+data: data/yolo/split_v1/data.yaml
+model: yolo11n.pt
+imgsz: 640
+epochs: 70
+patience: 30
+batch: 8
+seed: 42
+deterministic: true
+optimizer: auto
+lr0: 0.01              # optimizer auto면 Ultralytics가 무시하고 자동으로 정함. 값은 기록용

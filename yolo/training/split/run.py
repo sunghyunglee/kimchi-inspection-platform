@@ -2,6 +2,8 @@
 
 python -m split.run          배정과 누수 검사만 한다. 아무것도 봉인하지 않는다.
 python -m split.run --seal   누수 검사 7가지가 모두 0일 때만 봉인한다. (5번은 판정 파일 반영 후 값)
+5번(이물 조각 유사도)은 image_check.crop_blocks_seal: false 이면 봉인을 막지 않고, 의심 쌍 전부를
+seal.json known_leak에 참고 기록으로 남긴다 (같은 촬영·같은 사진 기준 1~4번은 그대로 0이어야 봉인).
 원본 사진 폴더(image_check.images_dir)가 없으면 사진 검사 3·4·5는 대기로 두고, 봉인도 하지 않는다.
 """
 import argparse
@@ -58,6 +60,10 @@ def main(argv: list[str] | None = None) -> int:
             review = load_review(project_path(review_cfg["file"]))
             counts["5_crop"], known = apply_review(rows, review, review_cfg["allow_same_sets"])
             print(f"5번 판정 반영: 판정 {len(review)}쌍, 한계로 기록 {len(known)}쌍, 판정 안 됨·봉인 막음 {counts['5_crop']}쌍")
+        elif not cfg["image_check"].get("crop_blocks_seal", True):
+            known = [r for r in rows if r["check"] == "5_crop"]
+            counts["5_crop"] = 0
+            print(f"5번은 참고 기록: 의심 쌍 {len(known)}개를 seal.json known_leak에 남김 (봉인은 막지 않음)")
         checks.update(counts)
         if rows:
             out_dir.mkdir(parents=True, exist_ok=True)

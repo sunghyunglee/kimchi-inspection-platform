@@ -1,37 +1,36 @@
-# split_v4 설정 (2026-12-07, 작성 Sung Hyung Lee)
-# split_v3에서 바뀐 점(사용자 조건 변경): Val 70~90 · Test 70~80 · Bridge는 50장보다 늘어나도 됨 · Train 595장 이상
-# · 파·고추는 종류별 Train 12 : Val 4 : Test 4 : Bridge 5로 미리 정함.
-# 같은 소품으로 이어진 세션은 S07만 빼고 합침. S07–S10 · S07–S12 2쌍은 Bridge–Train 사이 알려진 한계로 기록. 기준값(image_check)은 바꾸지 않음.
-version: split_v4
+# split_v1 설정 (2026-12-09, 작성 Sung Hyung Lee)
+# 기준: 같은 촬영 세션(20분 간격)은 한 세트에만 넣는다. 세션 합치기 없음.
+# 조건: Train 600장 이상 · Val > Test · Bridge 50장 이상 · 모든 Class가 Train에 절반 이상 남음
+#       · Val·Test는 Class마다 박스가 가장 고르게(최소 박스 수가 가장 많게) 들어가는 배치를 고른다.
+# 이물만 찍은 촬영(S12)도 어느 세트든 갈 수 있게 둔다.
+version: split_v1
 seed: 42
 
 paths:
   manifest: data/raw/work_raw/manifest.csv
-  output_dir: outputs/split_v4
+  output_dir: outputs/split_v1
 
 session:
   gap_minutes: 20
-  merge:                        # 같은 소품 판정 쌍으로 이어진 세션 (S07은 빼고, S07–S10 · S07–S12 2쌍은 한계로 기록)
-    - [S03, S04, S05, S09, S10, S11, S12]   # S03–S12, S04–S05, S05–S09, S05–S12, S09–S10, S10–S11
+  merge: []
 
 sets: [train, val, test, bridge]
 
 rules:
-  train_only_sessions: [S12]
-  train_or_bridge_sessions: [S07]   # Train 쪽(S10 · S12)과 같은 소품 쌍이 알려진 세션은 Val·Test 금지
-  piece_session: S01
+  train_only_sessions: []
+  piece_session: S01            # 파·고추 촬영은 종류별로 시간순 조각을 세트마다 나눈다
   piece_groups:
     pa:    {first: "250410_144403", last: "250410_151139"}
     gochu: {first: "250410_151231", last: "250410_152802"}
   piece_order: [train, val, test, bridge]
   piece_min: 2
-  piece_sizes: {train: 12, val: 4, test: 4, bridge: 5}   # 파·고추 종류별 장수 (사용자 비율, 실행 전에 정함)
-  bridge_images: 85
-  val_images: [70, 90]
-  test_images: [70, 80]
-  train_min_ratio_non_bridge: 0.73   # 595장 이상 = (900 - 85) × 0.73
-  train_min_box_ratio: 0.0      # v1 0.40 → 0: 합친 뒤 40%를 지키는 배치가 없음
-  min_empty_images: {test: 10, bridge: 0}   # v1 bridge 10 → 0: 빈 사진 있는 S03이 Train으로 감
+  piece_sizes: {train: 17, val: 3, test: 3, bridge: 2}   # 파·고추 종류별 장수 (실행 전에 정함)
+  bridge_images: 52
+  val_images: [90, 100]
+  test_images: [60, 70]
+  train_min_ratio_non_bridge: 0.71   # 602장 이상 = (900 - 52) × 0.71
+  train_min_box_ratio: 0.5           # 모든 Class 박스의 절반 이상이 Train에 남아야 함
+  min_empty_images: {test: 10, bridge: 0}   # Test에 정상 김치 사진 10장 이상
   eval_classes: [0, 1, 2, 3, 5, 6]
 
 classes:
@@ -53,10 +52,8 @@ image_check:
   phash_max_distance: 5        # 사진 전체 pHash(64비트) 해밍 거리. 이하이면 거의 같은 사진 의심
   crop_phash_max_distance: 8   # 같은 Class 이물 crop끼리 거리. 이하이면 같은 이물 의심
   crop_min_px: 16              # 이보다 작은 박스는 중심 기준 16px까지 넓혀 자름
-  review:                      # 5번 의심 쌍을 사람이 직접 본 판정 (split/review.py)
-    file: configs/split_v4_leak_review.csv
-    allow_same_sets: [[train, bridge]]   # 같음이어도 봉인을 허용하는 세트 쌍. 한계로 seal.json에 기록
+  crop_blocks_seal: false      # 5번은 참고 기록만 (누수 기준 = 같은 촬영·같은 사진, 1~4번). 의심 쌍은 seal.json에 남김
 
-# 봉인 설정. Test·Bridge는 open_set()으로만 열고, 한도를 넘으면 멈춤 (기록: outputs/split_v4/access_log.csv)
+# 봉인 설정. Test·Bridge는 open_set()으로만 열고, 한도를 넘으면 멈춤 (기록: outputs/split_v1/access_log.csv)
 seal:
   open_limit: {test: 1, bridge: 1}

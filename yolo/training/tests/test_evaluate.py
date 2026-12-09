@@ -30,7 +30,7 @@ def test_score_images_counts():
         ([], [(1, 0.8, *BOX)]),                                     # 배경 사진의 헛박스
         ([(4, *BOX)], []),                                          # Class 4는 평가에서 뺀다
     ]
-    rows, summary = score_images(images, CLASSES, 0.5, min_instances=1)
+    rows, summary = score_images(images, CLASSES, 0.5)
     by_class = {r["class_id"]: r for r in rows}
 
     assert by_class[3]["tp"] == 1 and by_class[3]["recall"] == 1.0
@@ -41,10 +41,16 @@ def test_score_images_counts():
     assert summary["recall"] == 0.5
 
 
-def test_score_images_small_class_is_na():
-    rows, summary = score_images([([(3, *BOX)], [(3, 0.9, *BOX)])], CLASSES, 0.5, min_instances=10)
-    assert {r["class_id"]: r["recall"] for r in rows}[3] == "N/A"
-    assert 3 in summary["na_classes"]
+def test_score_images_scores_every_class_with_objects():
+    # 객체가 1개뿐인 Class도 점수를 내고 전체 합계에 들어간다 (개수가 적다고 빼지 않음)
+    images = [([(3, *BOX), (0, 0.2, 0.2, 0.1, 0.1)], [(3, 0.9, *BOX)])]  # 벌레 1개 맞춤, 나뭇잎 1개 놓침
+    rows, summary = score_images(images, CLASSES, 0.5)
+    by_class = {r["class_id"]: r for r in rows}
+
+    assert by_class[3]["instances"] == 1 and by_class[3]["recall"] == 1.0
+    assert by_class[0]["instances"] == 1 and by_class[0]["recall"] == 0.0
+    assert summary["recall"] == 0.5          # 두 Class 모두 합계에 들어감
+    assert by_class[2]["instances"] == 0 and by_class[2]["recall"] is None   # 객체 0개는 계산 불가 → 빈칸
 
 
 def test_find_failures_types():
@@ -60,8 +66,7 @@ def test_find_failures_duplicate():
 
 
 def test_box_px_and_size_group():
-    px = box_px((0.5, 0.5, 0.01, 0.01), (2704, 4848), 960)   # 4848 → 960 축소: 가로 9.6px, 세로 약 5.4px
-    assert px == pytest.approx((9.6 * 0.01 * 2704 * 960 / 4848) ** 0.5)
+    px = box_px((0.5, 0.5, 0.01, 0.01), (2704, 4848), 640)   # 4848 → 640 축소: 가로 6.4px, 세로 약 3.6px
+    assert px == pytest.approx((6.4 * 0.01 * 2704 * 640 / 4848) ** 0.5)
     assert size_group(px, [16, 32]) == "small"
     assert size_group(20, [16, 32]) == "medium" and size_group(40, [16, 32]) == "large"
-    
