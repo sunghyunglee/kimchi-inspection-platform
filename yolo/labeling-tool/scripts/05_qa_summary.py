@@ -24,7 +24,7 @@ def build(paths: Paths, label_root=None, title="QA Summary") -> str:
     issues = validate(paths, use_work=True, records=recs) if label_root is None else []
     d = st["diff"]
     L = [f"# {title}", "", f"- 생성: {datetime.now():%Y-%m-%d %H:%M}",
-         "- 데이터: 팀 프로젝트에서 제공받은 조각김치 이물검출 데이터 (원본은 저장소에 포함하지 않음)", "",
+         "- 데이터: 팀원들과 함께 만든 조각김치 이물검출 데이터 (원본은 저장소에 포함하지 않음)", "",
          "## 1. 수량", "",
          f"| 항목 | 값 |", "|---|---:|",
          f"| 이미지 | {st['images']} |", f"| 최종 TXT | {st['txt_final']} |",

@@ -941,4 +941,4 @@ out["added"]   = len(final) - len(used_f)
 | 메뉴는 왜 직접 만들었나요? | WSLg 에서 tk.Menu 드롭다운 잔상. 메인 창 안 Frame 으로 띄워 해결 | `ui/menubar.py` |
 | 프로그램이 맞게 동작하는지 어떻게 아나요? | 자동 테스트가 전체 Pipeline 재현, Golden Sample, Pilot, Acceptance Test | `tests/test_core.py` |
 
-> 데이터: 팀 프로젝트에서 제공받은 데이터 (원본 사진은 저장소에 포함하지 않음)
+> 데이터: 팀원들과 함께 만든 데이터 (원본 사진은 저장소에 포함하지 않음)

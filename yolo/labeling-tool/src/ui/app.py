@@ -979,7 +979,7 @@ class LabelApp(CanvasEditor):
         messagebox.showinfo("프로그램 정보",
                             "조각김치 이물검출 라벨링 프로그램\n\n"
                             f"RAW : {self.s.paths.raw}\nWORK: {self.s.paths.work}\n\n"
-                            "데이터: 팀 프로젝트에서 제공받은 데이터 (원본 사진은 저장소에 포함하지 않음)")
+                            "데이터: 팀원들과 함께 만든 데이터 (원본 사진은 저장소에 포함하지 않음)")
 
     # ================================================================ 파일
     def on_close(self):
