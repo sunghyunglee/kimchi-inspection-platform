@@ -221,7 +221,7 @@ class_id x_center y_center width height
 
 ## 7. 데이터 · Manifest 위치
 
-**데이터는 팀 프로젝트에서 제공받은 데이터입니다.** 사진 · 라벨 · 장부(`data/` 전체)는 Git 에 올리지 않습니다.
+**데이터는 팀원들과 함께 만든 데이터입니다.** 사진 · 라벨 · 장부(`data/` 전체)는 Git 에 올리지 않습니다.
 
 ```text
 data/raw/      원본 RAW: 이물검출_학습데이터1/images|labels/train, 이물검출_학습데이터2/images|labels/train|validation

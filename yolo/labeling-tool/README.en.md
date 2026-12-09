@@ -26,7 +26,7 @@ Code · deliverables per step · program internals → [00 Architecture (Korean)
 
 ### Summary
 
-This is a YOLO labeling program for detecting foreign objects in cut kimchi. The data was provided by a team project (900 4K JPGs + 900 YOLO TXTs, 4,399 existing BBoxes); the original photos are not included in this repository. The original labels contained mislabeled and missing boxes. Training on them as-is would hurt model performance, so I built a **labeling program for checking and fixing each image**, and the data was reviewed against written guidelines.
+This is a YOLO labeling program for detecting foreign objects in cut kimchi. The data was created together with teammates (900 4K JPGs + 900 YOLO TXTs, 4,399 existing BBoxes); the original photos are not included in this repository. The original labels contained mislabeled and missing boxes. Training on them as-is would hurt model performance, so I built a **labeling program for checking and fixing each image**, and the data was reviewed against written guidelines.
 
 <br>
 
@@ -194,7 +194,7 @@ Doc numbers are the reading order. The documents are written in Korean.
 
 - The install commands are the same as in [Quick Start](#quick-start).
 - On first run, enter your **worker name** once, then use **Open Folder** to pick the original RAW folder (the one that directly contains 학습데이터1 · 2).
-- The real data was provided by a team project and is not in Git. Put `이물검출_학습데이터1` · `이물검출_학습데이터2` into `data/raw/` and run `bash run.sh --raw data/raw`.
+- The real data was created together with teammates and is not in Git. Put `이물검출_학습데이터1` · `이물검출_학습데이터2` into `data/raw/` and run `bash run.sh --raw data/raw`.
 - Update → [1-2. Update to a new version (Korean)](docs/04_user_manual.md#1-2-새-버전으로-업데이트) · install problems → [8. Troubleshooting (Korean)](docs/04_user_manual.md#8-문제-해결)
 
 </details>
@@ -345,7 +345,7 @@ Review stages: 1st labeling of 900 images → cross review of 710 → final revi
 <details>
 <summary><b>13. Notes</b> — no original photos · data in Git · keep RAW intact · docs by problem type</summary>
 
-- The data was **provided by a team project**. Original photos · labels · manifests are not committed to Git.
+- The data was **created together with teammates**. Original photos · labels · manifests are not committed to Git.
 - Never modify RAW, and never put REVIEW items into FINAL.
 - Image and TXT file names must match.
 - Before building FINAL, check save · reload, then run Validation.
