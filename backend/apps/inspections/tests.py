@@ -8,6 +8,8 @@ from django.db.models import ProtectedError
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APITestCase
 
 from .models import (
     Decision,
@@ -283,3 +285,93 @@ class PageShellTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "inspections/dashboard.html")
         self.assertContains(response, 'loadCurrentUser("ADMIN")')
+
+
+class SessionAPITest(APITestCase):
+    """
+    U-01 검사 시작 · U-02 검사 종료·종료 보고 (작업자·관리자)
+    """
+
+    start_url = reverse("session-start")
+    stop_url = reverse("session-stop")
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="김관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+
+    def setUp(self):
+        self.client.force_authenticate(self.worker)
+
+    def test_without_token_rejected(self):
+        self.client.force_authenticate(None)
+        response = self.client.post(self.start_url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_start(self):
+        response = self.client.post(self.start_url)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["status"], SessionStatus.RUNNING)
+        self.assertEqual(response.data["interval_sec"], 60)
+        self.assertEqual(response.data["started_by"], self.worker.pk)
+        self.assertEqual(response.data["started_by_name"], "김작업")
+        self.assertIsNone(response.data["ended_at"])
+
+    def test_start_twice_returns_running_session(self):
+        # TC-05 ② [검사 시작] 연타
+        first = self.client.post(self.start_url)
+        self.client.force_authenticate(self.admin)
+        second = self.client.post(self.start_url)
+        self.assertEqual(second.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(second.data["detail"], "이미 가동 중인 검사가 있습니다.")
+        self.assertEqual(second.data["session"]["id"], first.data["id"])
+        self.assertEqual(
+            InspectionSession.objects.filter(status=SessionStatus.RUNNING).count(), 1
+        )
+
+    def test_stop_with_end_note(self):
+        session_id = self.client.post(self.start_url).data["id"]
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            self.stop_url,
+            {
+                "end_note": "13:00~13:15 검사 공백, 커넥터 재연결. 공백 구간 배추 육안 확인 이상 없음"
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], session_id)
+        self.assertEqual(response.data["status"], SessionStatus.STOPPED)
+        self.assertEqual(response.data["ended_by_name"], "김관리")
+        self.assertIsNotNone(response.data["ended_at"])
+        self.assertIn("커넥터 재연결", response.data["end_note"])
+
+    def test_stop_without_end_note(self):
+        self.client.post(self.start_url)
+        response = self.client.post(self.stop_url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["end_note"], "")
+
+    def test_stop_without_running_session(self):
+        response = self.client.post(self.stop_url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(str(response.data["detail"]), "가동 중인 검사가 없습니다.")
+
+    def test_restart_after_stop_makes_new_session(self):
+        first = self.client.post(self.start_url).data["id"]
+        self.client.post(self.stop_url, {}, format="json")
+        response = self.client.post(self.start_url)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertNotEqual(response.data["id"], first)
+
+    def test_get_not_allowed(self):
+        response = self.client.get(self.start_url)
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
