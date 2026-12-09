@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}관리자 대시보드 · 김치 배추 이물 검사 시스템{% endblock %}
+
+{% block header %}{% include "includes/app_header.html" %}{% endblock %}
+
+{% block content %}
+<section class="panel">
+    <h2>관리자 대시보드</h2>
+    <p class="muted">경보 · 마감 · 카메라 관리 화면은 각 화면 단계에서 채웁니다.</p>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>loadCurrentUser("ADMIN");</script>
+{% endblock %}

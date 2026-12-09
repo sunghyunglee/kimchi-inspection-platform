@@ -6,6 +6,7 @@ from apps.devices.models import Device, DeviceRole, DeviceType
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 
 from .models import (
@@ -266,3 +267,19 @@ class DecisionCorrectionConstraintTest(InspectionResultTestData):
         self.make_correction()
         with self.assertRaises(ProtectedError):
             self.event.delete()
+
+
+class PageShellTest(TestCase):
+    """로그인 뒤 이동할 화면 껍데기 (역할 확인은 api.js loadCurrentUser가 함)."""
+
+    def test_inspection_page(self):
+        response = self.client.get(reverse("inspection-page"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "inspections/inspection.html")
+        self.assertContains(response, "loadCurrentUser()")
+
+    def test_dashboard_page(self):
+        response = self.client.get(reverse("dashboard-page"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "inspections/dashboard.html")
+        self.assertContains(response, 'loadCurrentUser("ADMIN")')
