@@ -31,6 +31,22 @@ class UserRoleStaffConstraintTest(TestCase):
             )
 
 
+class UserFieldLabelTest(TestCase):
+    def test_inherited_fields_use_table_spec_labels(self):
+        # 테이블 명세서 "사용자 정보"의 논리명
+        labels = {
+            "username": "아이디",
+            "email": "이메일",
+            "is_staff": "스태프여부",
+            "is_superuser": "최고관리자여부",
+            "is_active": "사용여부",
+            "last_login": "최종로그인일시",
+            "date_joined": "가입일시",
+        }
+        for name, label in labels.items():
+            self.assertEqual(User._meta.get_field(name).verbose_name, label)
+
+
 class SignupAPITest(APITestCase):
     url = reverse("signup-api")
 
@@ -85,7 +101,7 @@ class SignupAPITest(APITestCase):
         User.objects.create_user("worker1", password="pass1234!", full_name="기존")
         response = self.client.post(self.url, self.signup_data(), format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("username", response.data)
+        self.assertEqual(response.data["username"], ["이미 사용 중인 아이디입니다."])
 
 
 class LoginAPITest(APITestCase):
@@ -131,6 +147,12 @@ class LoginAPITest(APITestCase):
         self.assertEqual(
             response.data["detail"], "아이디 또는 비밀번호가 맞지 않습니다."
         )
+
+    def test_login_updates_last_login(self):
+        self.assertIsNone(self.worker.last_login)
+        self.login("worker1", "kimchi-line-01")
+        self.worker.refresh_from_db()
+        self.assertIsNotNone(self.worker.last_login)
 
     def test_refresh_returns_new_access(self):
         refresh = self.login("worker1", "kimchi-line-01").data["refresh"]
