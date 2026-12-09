@@ -3,14 +3,14 @@
 시작 전에 확인하고, 하나라도 어긋나면 학습하지 않는다.
 - 설정 파일에 data·model이 있고, 결과 폴더를 정하는 project·name·exist_ok는 없음
 - data.yaml에 test·bridge가 없음 (학습·모델 비교 중에는 Test를 보지 않는다)
-- 데이터셋의 train·val 사진 목록이 봉인(seal.json)과 같음 (SHA-256)
+- 데이터셋의 train·val 사진 목록이 봉인(seal.json)과 같음 (SHA-256). 봉인은 data.yaml의 split_config가 가리키는 분할
 - 같은 이름의 결과 폴더가 아직 없음 (덮어쓰지 않는다)
 
 끝나면 runs/<이름>/run_info.json 에 설정·데이터 해시·환경·시간을 남긴다.
 Ultralytics가 실제로 쓴 전체 값은 같은 폴더의 args.yaml에 있다.
 
-    python -m detector.train configs/train/r0.yaml
-    python -m detector.train configs/train/r0.yaml --smoke   # 3 epoch 동작 확인 → runs/r0_smoke/
+    python -m detector.train configs/train/baseline.yaml
+    python -m detector.train configs/train/baseline.yaml --smoke   # 3 epoch 동작 확인 → runs/baseline_smoke/
 """
 import argparse
 import json
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import yaml
 
+from detector.dataset import split_config_path
 from split.config import load_config, project_path
 from split.seal import SEAL_FILE, list_hash
 
@@ -73,9 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     if run_dir.exists():
         raise FileExistsError(f"{run_dir} 가 이미 있음. 덮어쓰지 않는다 (새 설정 파일 이름을 쓰거나 폴더를 직접 지운다)")
 
-    split_dir = project_path(load_config()["paths"]["output_dir"])
-    seal = json.loads((split_dir / SEAL_FILE).read_text(encoding="utf-8"))
     data_yaml = project_path(cfg["data"])
+    split_cfg = load_config(split_config_path(data_yaml))
+    seal = json.loads((project_path(split_cfg["paths"]["output_dir"]) / SEAL_FILE).read_text(encoding="utf-8"))
     hashes = check_dataset(data_yaml, seal)
 
     import torch  # 무거운 라이브러리는 확인을 다 통과한 뒤에 불러온다

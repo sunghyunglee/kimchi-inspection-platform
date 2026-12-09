@@ -4,7 +4,8 @@
 2. 운영 conf 기준 자체 지표: Class별 Precision·Recall, 이미지 단위 놓침률, 이미지당 헛박스
    - val()이 보여 주는 P·R은 F1이 최대인 conf 기준이라 여기 지표와 섞어 비교하지 않는다.
    - 매칭: 같은 Class + IoU ≥ match_iou. 점수 높은 예측부터 GT 하나에 예측 하나.
-   - 객체 수가 min_instances 미만인 Class는 점수 대신 N/A.
+   - 객체가 1개라도 있으면 모든 Class에 점수를 낸다. 객체 수(instances)를 같은 줄에 적어
+     "몇 개 중 몇 개"를 함께 본다. 객체가 0개면 계산할 수 없어 빈칸으로 둔다.
    - 평가 Class는 split.yaml의 eval_classes (Class 4 고무장갑 제외).
 3. 실패 분석: 틀린 박스마다 종류와 크기를 기록한다 (같은 예측·매칭을 그대로 쓴다)
    - FN(놓침): CLASS = 그 자리에 다른 Class로 찍음 / MISS = 아예 못 찾음
@@ -14,8 +15,8 @@
 결과: runs/<run>/eval_<set>/  (val() 그림 + summary.json + per_class.csv + failures.csv)
 Test 결과 폴더가 이미 있으면 다시 평가하지 않는다 (Test 1회).
 
-    python -m detector.evaluate runs/r0
-    python -m detector.evaluate runs/r0 --set test   # detector.dataset --open test 를 한 뒤에만
+    python -m detector.evaluate runs/<이름>
+    python -m detector.evaluate runs/<이름> --set test   # detector.dataset --open test 를 한 뒤에만
 """
 import argparse
 import csv
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import yaml
 
+from detector.dataset import split_config_path
 from split.config import load_config, project_path
 from split.index import read_label
 
@@ -94,11 +96,12 @@ def find_failures(gts: list[GtBox], preds: list[PredBox], match_iou: float) -> l
 
 
 def ratio(a: int, b: int) -> float | None:
+    """분모가 0이면 계산할 수 없으므로 None (csv에서는 빈칸)."""
     return round(a / b, 4) if b else None
 
 
 def score_images(images: list[tuple[list[GtBox], list[PredBox]]], classes: list[int],
-                 match_iou: float, min_instances: int) -> tuple[list[dict], dict]:
+                 match_iou: float) -> tuple[list[dict], dict]:
     """사진별 (GT, 예측)을 모아 Class별 표와 이미지 단위 요약을 만든다. 평가 Class 밖의 박스는 뺀다."""
     counts = {c: {"instances": 0, "tp": 0, "fp": 0} for c in classes}
     images_with_gt = missed_images = fp_total = 0
@@ -116,24 +119,19 @@ def score_images(images: list[tuple[list[GtBox], list[PredBox]]], classes: list[
             images_with_gt += 1
             missed_images += not all(gt_hit)
 
-    rows = []
-    for c, n in counts.items():
-        enough = n["instances"] >= min_instances
-        rows.append({
-            "class_id": c, "instances": n["instances"], "tp": n["tp"],
-            "fn": n["instances"] - n["tp"], "fp": n["fp"],
-            "precision": ratio(n["tp"], n["tp"] + n["fp"]) if enough else "N/A",
-            "recall": ratio(n["tp"], n["instances"]) if enough else "N/A",
-        })
-    scored = [r for r in rows if r["recall"] != "N/A"]
-    tp, inst, fp = (sum(r[k] for r in scored) for k in ("tp", "instances", "fp"))
+    rows = [{
+        "class_id": c, "instances": n["instances"], "tp": n["tp"],
+        "fn": n["instances"] - n["tp"], "fp": n["fp"],
+        "precision": ratio(n["tp"], n["tp"] + n["fp"]),
+        "recall": ratio(n["tp"], n["instances"]),
+    } for c, n in counts.items()]
+    tp, inst, fp = (sum(r[k] for r in rows) for k in ("tp", "instances", "fp"))
     summary = {
         "images": len(images),
         "precision": ratio(tp, tp + fp),
         "recall": ratio(tp, inst),
         "image_miss_rate": ratio(missed_images, images_with_gt),
         "fp_per_image": ratio(fp_total, len(images)),
-        "na_classes": [r["class_id"] for r in rows if r["recall"] == "N/A"],
     }
     return rows, summary
 
@@ -146,8 +144,8 @@ def main(argv: list[str] | None = None) -> int:
     args.run_dir = args.run_dir.resolve()  # 상대경로면 Ultralytics가 자기 전역 runs 폴더 아래로 보낸다
 
     ev = yaml.safe_load(EVAL_CONFIG.read_text(encoding="utf-8"))
-    split_cfg = load_config()
     train_args = yaml.safe_load((args.run_dir / "args.yaml").read_text(encoding="utf-8"))
+    split_cfg = load_config(split_config_path(Path(train_args["data"])))
     data = yaml.safe_load(Path(train_args["data"]).read_text(encoding="utf-8"))
     if args.set not in data:
         raise PermissionError(f"data.yaml에 {args.set}가 없음. 잠긴 세트는 detector.dataset --open 으로만 연다")
@@ -177,13 +175,13 @@ def main(argv: list[str] | None = None) -> int:
             failures.append({"image": Path(r.path).name, **f, "size_px": round(px, 1),
                              "size": size_group(px, ev["size_bins_px"])})
 
-    rows, summary = score_images(images, classes, ev["match_iou"], ev["min_instances"])
+    rows, summary = score_images(images, classes, ev["match_iou"])
     ap = {int(c): metrics.box.class_result(i) for i, c in enumerate(metrics.box.ap_class_index)}
     for row in rows:
         row["class_name"] = split_cfg["classes"][row["class_id"]]
-        enough = row["recall"] != "N/A"
-        row["ap50"] = round(float(ap[row["class_id"]][2]), 4) if enough and row["class_id"] in ap else "N/A"
-        row["ap50_95"] = round(float(ap[row["class_id"]][3]), 4) if enough and row["class_id"] in ap else "N/A"
+        found = row["class_id"] in ap          # 객체가 0개인 Class는 val()이 AP를 내지 않는다
+        row["ap50"] = round(float(ap[row["class_id"]][2]), 4) if found else None
+        row["ap50_95"] = round(float(ap[row["class_id"]][3]), 4) if found else None
     summary = {"run": args.run_dir.name, "set": args.set, "conf": ev["conf"], "match_iou": ev["match_iou"],
                "map50": round(float(metrics.box.map50), 4), "map50_95": round(float(metrics.box.map), 4), **summary,
                "failures": dict(sorted(Counter(f"{f['kind']}_{f['type']}" for f in failures).items())),

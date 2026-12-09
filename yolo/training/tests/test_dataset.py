@@ -2,7 +2,8 @@
 import pytest
 import yaml
 
-from detector.dataset import build_set, main, write_data_yaml
+from detector.dataset import build_set, main, split_config_path, write_data_yaml
+from split.config import project_path
 from split.index import Image
 
 
@@ -62,3 +63,13 @@ def test_open_without_purpose_is_rejected():
     with pytest.raises(SystemExit):
         main(["--open", "test"])
         
+
+
+def test_split_config_path_follows_data_yaml(tmp_path):
+    new = write_data_yaml(tmp_path, ["train"], {0: "나뭇잎·종이"}, "configs/split_other.yaml")
+    assert yaml.safe_load(new.read_text(encoding="utf-8"))["split_config"] == "configs/split_other.yaml"
+    assert split_config_path(new) == project_path("configs/split_other.yaml")
+
+    (tmp_path / "old").mkdir()
+    old = write_data_yaml(tmp_path / "old", ["train"], {0: "나뭇잎·종이"})  # 예전 data.yaml (split_config 없음)
+    assert split_config_path(old) == project_path("configs/split.yaml")

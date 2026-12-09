@@ -39,12 +39,12 @@ def test_test_set_opens_only_once_and_is_logged(tmp_path):
     images, a, cfg = setup()
     seal_split(images, a, CLEAN, tmp_path, cfg)
     assert open_set("train", tmp_path, "학습") == open_set("train", tmp_path, "학습")   # 한도 없는 세트
-    names = open_set("test", tmp_path, "R0·최종 모델 함께 평가")
+    names = open_set("test", tmp_path, "최종 모델 평가")
     assert sorted(names) == sorted(n for n, s in a.items() if s == "test")
     with pytest.raises(PermissionError):
         open_set("test", tmp_path, "다시 열기")
     log = (tmp_path / "access_log.csv").read_text(encoding="utf-8").splitlines()
-    assert len(log) == 2 and log[1].endswith(",test,R0·최종 모델 함께 평가")
+    assert len(log) == 2 and log[1].endswith(",test,최종 모델 평가")
 
 
 def test_changed_list_is_not_opened(tmp_path):

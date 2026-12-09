@@ -44,7 +44,7 @@ def seal_split(images: list[Image], assignment: dict[str, str], checks: dict[str
     if bad:
         raise ValueError(f"누수 검사가 0이 아니라 봉인하지 않음: {bad}")
     if (out_dir / SEAL_FILE).exists():
-        raise FileExistsError(f"{out_dir}는 이미 봉인됨. 데이터가 바뀌면 새 버전(split_v2)으로 만든다")
+        raise FileExistsError(f"{out_dir}는 이미 봉인됨. 데이터가 바뀌면 새 버전으로 만든다")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     by_set = {s: sorted(n for n, v in assignment.items() if v == s) for s in cfg["sets"]}
