@@ -1,3 +1,4 @@
+from apps.common.permissions import IsAdminRole
 from django.views.generic import TemplateView
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
@@ -6,6 +7,8 @@ from rest_framework.response import Response
 
 from . import services
 from .serializers import (
+    CorrectionCreateSerializer,
+    DecisionCorrectionSerializer,
     InspectionDetailSerializer,
     InspectionHistoryQuerySerializer,
     InspectionHistorySerializer,
@@ -80,6 +83,7 @@ class InspectionViewSet(
     검사 이력 API (SCR-03-1·03-3, SCR-04, 로그인 사용자)
     - GET /api/v1/inspections/?from=&to=&decision=&final=&page= : 목록, 검사 실패 줄 포함
     - GET /api/v1/inspections/{id}/ : 상세 (id = 검사 요청 id)
+    - POST /api/v1/inspections/{id}/corrections/ : U-05 판정 정정 (관리자)
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -88,6 +92,8 @@ class InspectionViewSet(
     def get_queryset(self):
         if self.action == "retrieve":
             return services.inspection_detail_history()
+        if self.action == "corrections":
+            return services.inspection_history()
         query = InspectionHistoryQuerySerializer(data=self.request.query_params)
         query.is_valid(raise_exception=True)
         return services.filter_inspection_history(
@@ -97,7 +103,22 @@ class InspectionViewSet(
     def get_serializer_class(self):
         if self.action == "retrieve":
             return InspectionDetailSerializer
+        if self.action == "corrections":
+            return CorrectionCreateSerializer
         return InspectionHistorySerializer
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAdminRole])
+    def corrections(self, request, pk=None):
+        job = self.get_object()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        correction = services.create_correction(
+            request.user, job, **serializer.validated_data
+        )
+        return Response(
+            DecisionCorrectionSerializer(correction).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ReviewViewSet(viewsets.GenericViewSet):

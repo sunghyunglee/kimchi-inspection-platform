@@ -56,6 +56,12 @@ class AlreadyReviewed(APIException):
     default_code = "already_reviewed"
 
 
+class CorrectionRejected(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "정정할 수 없는 검사입니다."
+    default_code = "correction_rejected"
+
+
 def get_running_session():
     return (
         InspectionSession.objects.select_related("started_by")
@@ -589,5 +595,61 @@ def broadcast_review_created(review):
             "inference_event_id": review.inference_event_id,
             "review_decision": review.review_decision,
             "reviewed_at": review.reviewed_at,
+        },
+    )
+
+
+def current_final_decision(event):
+    """
+    최종 판정 (BR-23): 가장 최근 정정 → 재검수 → AI 판정
+    """
+    correction = event.corrections.order_by("-corrected_at", "-id").first()
+    if correction:
+        return correction.after_decision
+    review = ManualReview.objects.filter(inference_event=event).first()
+    if review:
+        return review.review_decision
+    return event.decision
+
+
+def create_correction(user, job, after_decision, correction_reason):
+    """
+    U-05 판정 정정 (관리자): AI 판정·재검수 판정은 고치지 않고 정정 1줄을 추가 (BR-22)
+    정정 전 판정 = 정정 직전 최종 판정
+    """
+    with transaction.atomic():
+        # 두 관리자가 동시에 정정해도 정정 전 판정이 어긋나지 않게 결과 행을 잠금
+        event = InferenceEvent.objects.select_for_update().filter(job=job).first()
+        if event is None:
+            raise CorrectionRejected(
+                "검사 결과가 없는 요청(검사 실패)은 정정할 수 없습니다."
+            )
+        before_decision = current_final_decision(event)
+        if before_decision == Decision.UNKNOWN:
+            raise CorrectionRejected(
+                "판정불가 결과는 먼저 재검수해야 정정할 수 있습니다."
+            )
+        if before_decision == after_decision:
+            raise CorrectionRejected("정정 전과 같은 판정입니다.")
+        correction = DecisionCorrection.objects.create(
+            inference_event=event,
+            corrected_by=user,
+            before_decision=before_decision,
+            after_decision=after_decision,
+            correction_reason=correction_reason,
+        )
+        transaction.on_commit(lambda: broadcast_correction_created(correction))
+    return correction
+
+
+def broadcast_correction_created(correction):
+    broadcast(
+        "correction.created",
+        {
+            "id": correction.id,
+            "inference_event_id": correction.inference_event_id,
+            "before_decision": correction.before_decision,
+            "after_decision": correction.after_decision,
+            "corrected_at": correction.corrected_at,
         },
     )

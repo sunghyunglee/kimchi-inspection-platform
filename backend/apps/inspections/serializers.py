@@ -150,6 +150,7 @@ class DecisionCorrectionSerializer(serializers.ModelSerializer):
         model = DecisionCorrection
         fields = [
             "id",
+            "inference_event",
             "before_decision",
             "after_decision",
             "correction_reason",
@@ -217,3 +218,14 @@ class ReviewCreateSerializer(serializers.ModelSerializer):
                 "판정불가(UNKNOWN) 결과만 재검수할 수 있습니다."
             )
         return value
+
+
+class CorrectionCreateSerializer(serializers.ModelSerializer):
+    """
+    U-05 판정 정정 입력 (SCR-03-2-E03·E04): 정정 후 판정 OK·NG, 사유 필수
+    정정 전 판정은 서버가 정정 직전 최종 판정으로 채움
+    """
+
+    class Meta:
+        model = DecisionCorrection
+        fields = ["after_decision", "correction_reason"]
