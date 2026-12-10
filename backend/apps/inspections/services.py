@@ -3,7 +3,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from apps.ai_gateway.models import AIModel, RawInferenceLog
 from apps.ai_gateway.services import call_predict
@@ -12,8 +12,9 @@ from apps.common.realtime import broadcast
 from apps.devices.models import Device, DeviceRole
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F, OuterRef, Prefetch, Subquery
-from django.db.models.functions import Coalesce
+from django.db.models import Avg, Count, F, FloatField, OuterRef, Prefetch, Q, Subquery
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast, Coalesce, ExtractHour
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import status
@@ -653,3 +654,90 @@ def broadcast_correction_created(correction):
             "corrected_at": correction.corrected_at,
         },
     )
+
+
+def build_live_state(now=None):
+    """
+    SCR-02 실시간 현황: 화면 진입과 WebSocket 재연결 때 한 번에 받는 값
+    가동 세션, 카메라 상태, 최신 결과 20건(검사 실패 줄 포함), 열린 경보, 오늘 KPI
+    """
+    now = now or timezone.now()
+    monitor = Device.objects.filter(
+        device_role=DeviceRole.MONITOR, is_active=True
+    ).first()
+    window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
+    return {
+        "session": get_running_session(),
+        "cameras": Device.objects.filter(is_active=True).order_by("device_role"),
+        # 감시 카메라 움직임이 1분 안에 있으면 배추가 흐르는 중 (BR-06과 같은 기준)
+        "line_flowing": bool(
+            monitor
+            and monitor.last_motion_at
+            and monitor.last_motion_at >= now - window
+        ),
+        "active_model": AIModel.objects.filter(is_active=True).first(),
+        "rule_version": settings.RULE_VERSION,
+        "recent": inspection_history()[:20],
+        "open_alerts": Alert.objects.filter(status=AlertStatus.OPEN)
+        .select_related("device", "resolved_by")
+        .order_by("-created_at", "-id"),
+        "kpi": today_kpi(now),
+    }
+
+
+def today_kpi(now):
+    """
+    오늘 KPI (05 문서 KPI-01~09, KPI-16): Mart가 아니라 정제 테이블에서 바로 계산
+    날짜 기준은 한국시간, 결과는 촬영 시각(captured_at), 요청은 회차시각(scheduled_at) (BR-13)
+    분모가 0인 비율은 N/A(None)
+    """
+    today = timezone.localdate(now)
+    by_decision = {
+        "ok": Count("id", filter=Q(decision=Decision.OK)),
+        "ng": Count("id", filter=Q(decision=Decision.NG)),
+        "unknown": Count("id", filter=Q(decision=Decision.UNKNOWN)),
+    }
+    events = InferenceEvent.objects.filter(captured_at__date=today)
+    counts = events.aggregate(total=Count("id"), **by_decision)
+    last_30m = InferenceEvent.objects.filter(
+        captured_at__gt=now - timedelta(minutes=30), captured_at__lte=now
+    ).aggregate(**by_decision)
+    jobs = InspectionJob.objects.filter(scheduled_at__date=today).aggregate(
+        finished=Count(
+            "id", filter=Q(status__in=[JobStatus.SUCCESS, JobStatus.FAILED])
+        ),
+        failed=Count("id", filter=Q(status=JobStatus.FAILED)),
+        avg_ai_ms=Avg(Cast(KT("durations_ms__ai_http"), FloatField())),
+    )
+    hourly = (
+        events.annotate(hour=ExtractHour("captured_at"))
+        .values("hour")
+        .annotate(**by_decision)
+        .order_by("hour")
+    )
+    return {
+        "date": today,
+        **counts,
+        "defect_rate": percent(counts["ng"], counts["ok"] + counts["ng"]),
+        "defect_rate_30m": percent(last_30m["ng"], last_30m["ok"] + last_30m["ng"]),
+        "unknown_rate": percent(counts["unknown"], counts["total"]),
+        "failure_rate": percent(jobs["failed"], jobs["finished"]),
+        "avg_ai_ms": (
+            round(jobs["avg_ai_ms"]) if jobs["avg_ai_ms"] is not None else None
+        ),
+        "review_waiting": InferenceEvent.objects.filter(
+            decision=Decision.UNKNOWN, review__isnull=True
+        ).count(),
+        # 검사 공백 경보가 열려 있으면 화면 불량률 칸에 "검사 공백 중"
+        "gap_open": Alert.objects.filter(
+            alert_type=AlertType.INSPECTION_GAP, status=AlertStatus.OPEN
+        ).exists(),
+        "hourly": list(hourly),
+    }
+
+
+def percent(part, whole):
+    """
+    비율(%) 소수 첫째 자리, 분모가 0이면 N/A(None)
+    """
+    return round(part * 100 / whole, 1) if whole else None
