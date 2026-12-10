@@ -129,6 +129,14 @@ MEDIA_ROOT = BASE_DIR / "media"
 # 검사 카메라 사진 폴더 (frames/YYYY/MM/DD/HHMMSS.jpg), frame_ref는 MEDIA_ROOT 기준 경로
 FRAME_DIR = MEDIA_ROOT / "frames"
 
+# AI 서버 호출 (PL-02). AI_USE_MOCK이 True면 FastAPI를 부르지 않고 고정 응답을 씀
+AI_USE_MOCK = env.bool("AI_USE_MOCK", default=True)
+AI_SERVER_URL = env("AI_SERVER_URL", default="http://ai-server:8001")
+# 시도 1회 제한(초), 재시도 횟수(시도는 최대 4회), 재시도 전 대기(초)
+AI_TIMEOUT_SEC = 5
+AI_MAX_RETRY = 3
+AI_RETRY_BACKOFF_SEC = [1, 2, 4]
+
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"

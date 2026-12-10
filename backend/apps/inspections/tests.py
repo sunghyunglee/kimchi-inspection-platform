@@ -4,9 +4,11 @@ import uuid
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from apps.accounts.models import User, UserRole
-from apps.ai_gateway.models import AIModel
+from apps.ai_gateway.models import AIModel, RawInferenceLog
+from apps.ai_gateway.services import PredictResult
 from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.devices.models import Device, DeviceRole, DeviceType
 from django.conf import settings
@@ -508,6 +510,7 @@ class CreateInspectionJobTest(TestCase):
         call_command("run_inspection_once", stdout=out)
         self.assertIn("요청을 만들지 않았습니다: 새 사진이 없습니다.", out.getvalue())
 
+    @override_settings(AI_USE_MOCK=True)
     def test_command_creates_job(self):
         now = timezone.localtime()
         frame_dir = settings.FRAME_DIR / now.strftime("%Y/%m/%d")
@@ -516,4 +519,131 @@ class CreateInspectionJobTest(TestCase):
         out = StringIO()
         call_command("run_inspection_once", stdout=out)
         self.assertIn("생성: 회차", out.getvalue())
+        self.assertIn("AI 응답 저장: 시도 1, HTTP 200", out.getvalue())
         self.assertEqual(InspectionJob.objects.count(), 1)
+        self.assertEqual(RawInferenceLog.objects.count(), 1)
+
+
+TIMEOUT = PredictResult(error="timeout")
+SERVER_ERROR = PredictResult(
+    http_status=500, response_payload={"error": "inference_error"}, error="HTTP 500"
+)
+OK_RESPONSE = PredictResult(http_status=200, response_payload={"model_key": "mock"})
+
+
+@mock.patch("apps.inspections.services.time.sleep")
+class RunInferenceTest(TestCase):
+    """
+    PL-02 AI 호출 · 원천 저장
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.session = InspectionSession.objects.create(started_by=cls.worker)
+
+    def setUp(self):
+        media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, media)
+        override = override_settings(MEDIA_ROOT=media, AI_USE_MOCK=True)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.frame_ref = "frames/2026/12/10/101500.jpg"
+        self.frame_path = media / self.frame_ref
+        self.frame_path.parent.mkdir(parents=True)
+        self.frame_path.write_bytes(b"jpg")
+        self.captured_at = timezone.make_aware(datetime(2026, 12, 10, 10, 15))
+        self.job = InspectionJob.objects.create(
+            session=self.session,
+            device=self.camera,
+            request_key=services.make_request_key(self.session.id, self.captured_at),
+            scheduled_at=self.captured_at,
+        )
+
+    def run_inference(self):
+        return services.run_inference(self.job.id, self.frame_ref, self.captured_at)
+
+    def test_mock_success_saves_one_raw_log(self, sleep):
+        raw_log = self.run_inference()
+        self.assertEqual(raw_log.attempt_no, 1)
+        self.assertEqual(raw_log.http_status, 200)
+        self.assertEqual(raw_log.response_payload["model_key"], "mock")
+        self.assertEqual(
+            raw_log.request_payload,
+            {
+                "request_key": str(self.job.request_key),
+                "device_code": "CAM-01",
+                "frame_ref": self.frame_ref,
+                "captured_at": "2026-12-10T01:15:00Z",
+            },
+        )
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.RUNNING)
+        self.assertEqual(self.job.retry_count, 0)
+        sleep.assert_not_called()
+
+    def test_second_delivery_does_nothing(self, sleep):
+        # TC-05 ②: 같은 작업이 두 번 전달돼도 호출·원천은 1번
+        self.run_inference()
+        self.assertIsNone(self.run_inference())
+        self.assertEqual(RawInferenceLog.objects.count(), 1)
+
+    @mock.patch("apps.inspections.services.call_predict")
+    def test_frame_not_found_fails_without_call(self, call_predict, sleep):
+        self.frame_path.unlink()
+        self.assertIsNone(self.run_inference())
+        call_predict.assert_not_called()
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.FAILED)
+        self.assertEqual(self.job.error_message, "frame not found")
+        self.assertIsNotNone(self.job.finished_at)
+        self.assertEqual(RawInferenceLog.objects.count(), 0)
+
+    @mock.patch("apps.inspections.services.call_predict")
+    def test_retry_then_success(self, call_predict, sleep):
+        call_predict.side_effect = [TIMEOUT, SERVER_ERROR, OK_RESPONSE]
+        raw_log = self.run_inference()
+        self.assertEqual(raw_log.attempt_no, 3)
+        logs = RawInferenceLog.objects.filter(job=self.job).order_by("attempt_no")
+        self.assertEqual([log.http_status for log in logs], [None, 500, 200])
+        self.assertEqual(logs[1].response_payload, {"error": "inference_error"})
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.RUNNING)
+        self.assertEqual(self.job.retry_count, 2)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
+
+    @mock.patch("apps.inspections.services.broadcast")
+    @mock.patch("apps.inspections.services.call_predict")
+    def test_four_timeouts_mark_failed(self, call_predict, broadcast, sleep):
+        # TC-04: FastAPI 지연 → 4회 시도 후 FAILED, 원천 4줄, 결과 없음
+        call_predict.return_value = TIMEOUT
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertIsNone(self.run_inference())
+        logs = RawInferenceLog.objects.filter(job=self.job)
+        self.assertEqual(logs.count(), 4)
+        self.assertTrue(all(log.http_status is None for log in logs))
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.FAILED)
+        self.assertEqual(self.job.retry_count, 3)
+        self.assertEqual(self.job.error_message, "FastAPI timeout x4")
+        self.assertIn("total", self.job.durations_ms)
+        self.assertFalse(InferenceEvent.objects.exists())
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
+        broadcast.assert_called_once()
+        self.assertEqual(broadcast.call_args.args[0], "job.failed")
+
+    @mock.patch("apps.inspections.services.call_predict")
+    def test_mixed_failures_message(self, call_predict, sleep):
+        call_predict.side_effect = [TIMEOUT, TIMEOUT, TIMEOUT, SERVER_ERROR]
+        self.run_inference()
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.error_message, "FastAPI timeout x3, HTTP 500 x1")
