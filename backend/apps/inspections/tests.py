@@ -994,3 +994,139 @@ class InspectionHistoryAPITest(APITestCase):
         self.assertEqual(data["retry_count"], 0)
         self.assertIsNone(data["review"])
         self.assertIsNone(data["detections"])
+
+
+class ReviewAPITest(APITestCase):
+    """
+    U-03 육안 재검수 저장 (SCR-04, 작업자·관리자)
+    """
+
+    url = reverse("review-list")
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.model = AIModel.objects.create(
+            model_key="yolo-kimchi-v1.0",
+            model_name="YOLO 이물 검출",
+            model_version="v1.0",
+            weight_path="weights/best.pt",
+        )
+        cls.session = InspectionSession.objects.create(started_by=cls.worker)
+        cls.unknown = cls.make_event(15, Decision.UNKNOWN)
+        cls.alert = Alert.objects.create(
+            device=cls.camera,
+            alert_type=AlertType.UNKNOWN,
+            inference_event=cls.unknown,
+            message="판정불가: 육안 재검수 필요",
+        )
+        cls.ok = cls.make_event(16, Decision.OK)
+
+    @classmethod
+    def make_event(cls, minute, decision):
+        scheduled_at = timezone.make_aware(datetime(2026, 12, 10, 10, minute))
+        job = InspectionJob.objects.create(
+            session=cls.session,
+            device=cls.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=scheduled_at,
+            status=JobStatus.SUCCESS,
+        )
+        return InferenceEvent.objects.create(
+            job=job,
+            ai_model=cls.model,
+            frame_ref=f"frames/2026/12/10/10{minute}00.jpg",
+            predicted_label="foreign_object",
+            max_confidence=0.41,
+            decision=decision,
+            rule_version="R1.0",
+            detect_count=1,
+            captured_at=scheduled_at,
+        )
+
+    def post(self, user, **data):
+        self.client.force_authenticate(user)
+        return self.client.post(self.url, data, format="json")
+
+    def test_login_required(self):
+        response = self.client.post(
+            self.url, {"inference_event": self.unknown.id, "review_decision": "OK"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    @mock.patch("apps.inspections.services.broadcast")
+    def test_review_resolves_unknown_alert(self, broadcast):
+        # TC-02: 10:15 판정불가 → 작업자 재검수 OK → 경보 자동 해소
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.post(
+                self.worker,
+                inference_event=self.unknown.id,
+                review_decision="OK",
+                note="배추 확인, 이물 없음",
+            )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["reviewer_name"], "김작업")
+        self.assertEqual(response.data["inference_event"], self.unknown.id)
+        review = ManualReview.objects.get()
+        self.assertEqual(review.reviewer, self.worker)
+        self.assertEqual(review.note, "배추 확인, 이물 없음")
+        self.alert.refresh_from_db()
+        self.assertEqual(self.alert.status, AlertStatus.RESOLVED)
+        self.assertIsNone(self.alert.resolved_by)
+        self.assertEqual(self.alert.resolved_at, review.reviewed_at)
+        sent = [c.args[0] for c in broadcast.call_args_list]
+        self.assertEqual(sent, ["review.created", "alert.resolved"])
+
+    def test_admin_can_review(self):
+        response = self.post(
+            self.admin, inference_event=self.unknown.id, review_decision="NG"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_second_review_conflict(self):
+        self.post(self.worker, inference_event=self.unknown.id, review_decision="OK")
+        response = self.post(
+            self.admin, inference_event=self.unknown.id, review_decision="NG"
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data["detail"], "이미 재검수한 결과입니다.")
+        self.assertEqual(ManualReview.objects.get().review_decision, "OK")
+
+    def test_not_unknown_rejected(self):
+        response = self.post(
+            self.worker, inference_event=self.ok.id, review_decision="NG"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("inference_event", response.data)
+        self.assertFalse(ManualReview.objects.exists())
+
+    def test_review_decision_must_be_ok_or_ng(self):
+        response = self.post(
+            self.worker, inference_event=self.unknown.id, review_decision="UNKNOWN"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_history_final_decision_follows_review(self):
+        # BR-23: 정정이 없으면 재검수 판정이 최종 판정
+        self.post(self.worker, inference_event=self.unknown.id, review_decision="NG")
+        url = reverse("inspection-detail", args=[self.unknown.job_id])
+        data = self.client.get(url).data
+        self.assertEqual(data["decision"], Decision.UNKNOWN)
+        self.assertEqual(data["final_decision"], Decision.NG)
+        self.assertEqual(data["review"]["reviewer_name"], "김작업")

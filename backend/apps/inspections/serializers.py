@@ -131,6 +131,7 @@ class ManualReviewSerializer(serializers.ModelSerializer):
         model = ManualReview
         fields = [
             "id",
+            "inference_event",
             "review_decision",
             "note",
             "reviewer",
@@ -197,3 +198,22 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
             "finished_at",
         ]
         read_only_fields = fields
+
+
+class ReviewCreateSerializer(serializers.ModelSerializer):
+    """
+    U-03 육안 재검수 입력 (SCR-04-E05~E07): 판정불가(UNKNOWN) 결과에 재검수 판정 OK·NG, 비고
+    """
+
+    class Meta:
+        model = ManualReview
+        fields = ["inference_event", "review_decision", "note"]
+        # 결과당 1건(UNIQUE)은 services에서 409로 돌려주려고 DRF 자동 400 검사를 끔
+        extra_kwargs = {"inference_event": {"validators": []}}
+
+    def validate_inference_event(self, value):
+        if value.decision != Decision.UNKNOWN:
+            raise serializers.ValidationError(
+                "판정불가(UNKNOWN) 결과만 재검수할 수 있습니다."
+            )
+        return value
