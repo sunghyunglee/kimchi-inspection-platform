@@ -8,6 +8,7 @@ urlpatterns = [
     path("api/v1/accounts/", include("apps.accounts.urls")),
     path("api/v1/", include("apps.devices.urls")),
     path("api/v1/", include("apps.inspections.urls")),
+    path("api/v1/", include("apps.alerts.urls")),
     # 화면
     path("accounts/", include("apps.accounts.page_urls")),
     path("", include("apps.inspections.page_urls")),

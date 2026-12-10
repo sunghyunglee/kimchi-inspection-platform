@@ -15,7 +15,10 @@ from apps.inspections.tests import InspectionResultTestData
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient
 
 from . import services
 from .models import Alert, AlertStatus, AlertType
@@ -287,3 +290,142 @@ class CheckAlertsTest(TestCase):
         InspectionJob.objects.filter(pk=job.pk).update(created_at=created_at)
         job.refresh_from_db()
         return job
+
+
+class AlertResolveAPITest(InspectionResultTestData):
+    """
+    U-04 경보 수동 해소 (SCR-05, 관리자)
+    """
+
+    client_class = APIClient
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.monitor = Device.objects.create(
+            device_code="MON-01",
+            device_name="감시 카메라",
+            device_role=DeviceRole.MONITOR,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+
+    def setUp(self):
+        self.client.force_authenticate(self.admin)
+        self.now = timezone.now()
+
+    def url(self, alert):
+        return reverse("alert-resolve", args=[alert.id])
+
+    def make_gap_alert(self, minutes_ago=120):
+        return Alert.objects.create(
+            device=self.device,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            gap_started_at=self.now - timedelta(minutes=minutes_ago),
+        )
+
+    def set_last_motion(self, value):
+        Device.objects.filter(id=self.monitor.id).update(last_motion_at=value)
+
+    def test_gap_ends_at_last_motion(self):
+        # TC-17: 13:00 공백 시작, 13:20 라인 정지, 15:00 수동 해소 → 공백 끝 13:20
+        alert = self.make_gap_alert(minutes_ago=120)
+        last_motion = self.now - timedelta(minutes=100)
+        self.set_last_motion(last_motion)
+        response = self.client.post(
+            self.url(alert), {"resolve_note": "라인 정지 확인"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["status"], AlertStatus.RESOLVED)
+        self.assertEqual(response.data["resolved_by_name"], "관리자")
+        alert.refresh_from_db()
+        self.assertEqual(alert.resolved_by, self.admin)
+        self.assertEqual(alert.resolve_note, "라인 정지 확인")
+        self.assertEqual(alert.gap_ended_at, last_motion)
+        self.assertGreaterEqual(alert.resolved_at, self.now)
+
+    def test_gap_end_not_before_gap_start(self):
+        alert = self.make_gap_alert(minutes_ago=30)
+        self.set_last_motion(self.now - timedelta(minutes=40))
+        self.client.post(self.url(alert), {"resolve_note": "확인"}, format="json")
+        alert.refresh_from_db()
+        self.assertEqual(alert.gap_ended_at, alert.gap_started_at)
+
+    def test_gap_without_motion_ends_at_resolved_at(self):
+        alert = self.make_gap_alert()
+        self.set_last_motion(None)
+        self.client.post(self.url(alert), {"resolve_note": "확인"}, format="json")
+        alert.refresh_from_db()
+        self.assertEqual(alert.gap_ended_at, alert.resolved_at)
+
+    def test_monitor_check_resolved(self):
+        alert = Alert.objects.create(
+            device=self.monitor,
+            alert_type=AlertType.MONITOR_CHECK,
+            message="감시 카메라 점검: 움직임 5분 없음",
+        )
+        response = self.client.post(
+            self.url(alert), {"resolve_note": "렌즈 닦음"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertStatus.RESOLVED)
+        self.assertIsNone(alert.gap_ended_at)
+
+    def test_blank_note_rejected(self):
+        # CK-19: 사유 없는 수동 해소
+        alert = self.make_gap_alert()
+        for data in ({}, {"resolve_note": "   "}):
+            response = self.client.post(self.url(alert), data, format="json")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.data["resolve_note"], ["해소 사유를 입력하세요."])
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertStatus.OPEN)
+
+    def test_unknown_alert_rejected(self):
+        # TC-18: UNKNOWN 경보는 재검수로만 해소
+        alert = Alert.objects.create(
+            device=self.device,
+            inference_event=self.event,
+            alert_type=AlertType.UNKNOWN,
+            message="판정불가: 육안 재검수 필요",
+        )
+        response = self.client.post(
+            self.url(alert), {"resolve_note": "확인"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data["detail"], "판정불가 경보는 재검수로만 해소할 수 있습니다."
+        )
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertStatus.OPEN)
+
+    def test_already_resolved_returns_same(self):
+        # 멱등: 두 번째 요청은 바꾸지 않고 200
+        alert = self.make_gap_alert()
+        self.client.post(self.url(alert), {"resolve_note": "처음"}, format="json")
+        alert.refresh_from_db()
+        response = self.client.post(
+            self.url(alert), {"resolve_note": "두 번째"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["resolve_note"], "처음")
+        resolved_at = alert.resolved_at
+        alert.refresh_from_db()
+        self.assertEqual(alert.resolved_at, resolved_at)
+
+    def test_worker_forbidden_and_anonymous_unauthorized(self):
+        alert = self.make_gap_alert()
+        self.client.force_authenticate(self.worker)
+        response = self.client.post(
+            self.url(alert), {"resolve_note": "확인"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(None)
+        response = self.client.post(
+            self.url(alert), {"resolve_note": "확인"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertStatus.OPEN)

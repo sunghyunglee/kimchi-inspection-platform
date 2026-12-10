@@ -5,14 +5,23 @@ from apps.devices.models import Device, DeviceRole
 from apps.inspections.models import InspectionJob, JobStatus
 from apps.inspections.services import (
     broadcast_alert_opened,
+    broadcast_alert_resolved,
     fail_job,
     get_running_session,
 )
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from rest_framework import status
+from rest_framework.exceptions import APIException
 
 from .models import Alert, AlertStatus, AlertType
+
+
+class AlertResolveRejected(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "해소할 수 없는 경보입니다."
+    default_code = "alert_resolve_rejected"
 
 
 @dataclass
@@ -142,3 +151,48 @@ def fail_stale_jobs(now):
                 fail_job(job, "stale job (worker lost)")
                 failed.append(job)
     return failed
+
+
+def resolve_alert(user, alert, resolve_note, now=None):
+    """
+    U-04 경보 수동 해소 (관리자, 사유 필수)
+    UNKNOWN 경보는 재검수로만 해소 (BR-21). 이미 해소된 경보는 그대로 돌려줌 (멱등)
+    """
+    now = now or timezone.now()
+    with transaction.atomic():
+        # 자동 해소(사진 재수신)와 동시에 와도 한쪽만 해소하게 경보 행을 잠금
+        alert = Alert.objects.select_for_update().get(pk=alert.pk)
+        if alert.alert_type == AlertType.UNKNOWN:
+            raise AlertResolveRejected("판정불가 경보는 재검수로만 해소할 수 있습니다.")
+        if alert.status == AlertStatus.RESOLVED:
+            return alert
+        if alert.alert_type == AlertType.INSPECTION_GAP:
+            alert.gap_ended_at = manual_gap_ended_at(alert, now)
+        alert.status = AlertStatus.RESOLVED
+        alert.resolved_by = user
+        alert.resolve_note = resolve_note
+        alert.resolved_at = now
+        alert.save(
+            update_fields=[
+                "status",
+                "resolved_by",
+                "resolve_note",
+                "resolved_at",
+                "gap_ended_at",
+                "updated_at",
+            ]
+        )
+        transaction.on_commit(lambda: broadcast_alert_resolved(alert))
+    return alert
+
+
+def manual_gap_ended_at(alert, now):
+    """
+    수동 해소한 검사 공백의 끝 = min(감시 카메라 마지막 움직임, 해소 시각)
+    공백 시작보다 이르면 공백 시작. 움직임 기록이 없으면 해소 시각
+    """
+    monitor = active_camera(DeviceRole.MONITOR)
+    ended_at = now
+    if monitor and monitor.last_motion_at:
+        ended_at = min(monitor.last_motion_at, now)
+    return max(ended_at, alert.gap_started_at)
