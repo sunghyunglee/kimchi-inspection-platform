@@ -1,0 +1,144 @@
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from apps.devices.models import Device, DeviceRole
+from apps.inspections.models import InspectionJob, JobStatus
+from apps.inspections.services import (
+    broadcast_alert_opened,
+    fail_job,
+    get_running_session,
+)
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from .models import Alert, AlertStatus, AlertType
+
+
+@dataclass
+class AlertCheckResult:
+    opened: list = field(default_factory=list)
+    stale_jobs: list = field(default_factory=list)
+    skip_reason: str = ""
+
+
+def check_alerts(now=None):
+    """
+    PL-05 경보 점검 · 멈춘 요청 정리 (Celery 단계 전까지 관리 명령 check_alerts_once로 1번씩 실행)
+    경보 판단은 가동 중 세션이 있을 때만 하고, 멈춘 요청 정리는 항상 함
+    """
+    now = now or timezone.now()
+    result = AlertCheckResult()
+    session = get_running_session()
+    inspection = active_camera(DeviceRole.INSPECTION)
+    monitor = active_camera(DeviceRole.MONITOR)
+    if session is None:
+        # BR-18: 가동 전·마감 후 세척에는 경보 없음
+        result.skip_reason = "가동 중인 검사가 없습니다."
+    elif inspection is None or monitor is None:
+        result.skip_reason = "사용 중인 검사 카메라 또는 감시 카메라가 없습니다."
+    else:
+        for alert in (
+            check_inspection_gap(session, inspection, monitor, now),
+            check_monitor_camera(inspection, monitor, now),
+        ):
+            if alert:
+                result.opened.append(alert)
+    result.stale_jobs = fail_stale_jobs(now)
+    return result
+
+
+def active_camera(role):
+    return Device.objects.filter(device_role=role, is_active=True).first()
+
+
+def check_inspection_gap(session, inspection, monitor, now):
+    """
+    검사 공백 (BR-06): 배추가 흐르는데 공백 기준 시각부터 5분 넘게 검사 카메라 사진이 없음
+    공백 기준 시각 = max(흐름 시작, 마지막 사진 + 검사 주기, 세션 시작)
+    """
+    window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
+    if monitor.last_motion_at is None or monitor.last_motion_at < now - window:
+        # 흐르는 중이 아니면 라인 정지 (점심)
+        return None
+    candidates = [session.started_at]
+    if monitor.motion_started_at:
+        candidates.append(monitor.motion_started_at)
+    if inspection.last_seen_at:
+        candidates.append(
+            inspection.last_seen_at + timedelta(seconds=session.interval_sec)
+        )
+    gap_started_at = max(candidates)
+    if now - gap_started_at < timedelta(minutes=settings.GAP_THRESHOLD_MIN):
+        return None
+    return open_alert(
+        inspection,
+        AlertType.INSPECTION_GAP,
+        "검사 공백: 검사 카메라를 확인하세요",
+        gap_started_at=gap_started_at,
+    )
+
+
+def check_monitor_camera(inspection, monitor, now):
+    """
+    감시 카메라 점검 (BR-19): 검사 사진은 들어오는데 감시 카메라 움직임이 5분 넘게 없음
+    기준 시각 = max(마지막 움직임, 마지막 끊김 경보 해소). 둘 다 없으면(기록 없음) 판단하지 않음
+    """
+    window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
+    if inspection.last_seen_at is None or inspection.last_seen_at < now - window:
+        return None
+    offline = Alert.objects.filter(device=monitor, alert_type=AlertType.MONITOR_OFFLINE)
+    if offline.filter(status=AlertStatus.OPEN).exists():
+        # 끊김 경보가 열려 있으면 점검 경보는 만들지 않음
+        return None
+    last_offline_resolved = (
+        offline.filter(status=AlertStatus.RESOLVED)
+        .order_by("-resolved_at")
+        .values_list("resolved_at", flat=True)
+        .first()
+    )
+    candidates = [t for t in (monitor.last_motion_at, last_offline_resolved) if t]
+    if not candidates:
+        return None
+    if now - max(candidates) < timedelta(minutes=settings.MONITOR_NO_MOTION_MIN):
+        return None
+    return open_alert(
+        monitor, AlertType.MONITOR_CHECK, "감시 카메라 점검: 움직임 5분 없음"
+    )
+
+
+def open_alert(device, alert_type, message, gap_started_at=None):
+    """
+    경보 1건 생성. 같은 장치·종류의 OPEN 경보가 이미 있으면 CK-20에 걸려 만들지 않음
+    """
+    try:
+        with transaction.atomic():
+            alert = Alert.objects.create(
+                device=device,
+                alert_type=alert_type,
+                message=message,
+                gap_started_at=gap_started_at,
+            )
+            transaction.on_commit(lambda: broadcast_alert_opened(alert))
+    except IntegrityError:
+        return None
+    return alert
+
+
+def fail_stale_jobs(now):
+    """
+    멈춘 요청 정리: PENDING·RUNNING으로 2분 넘게 남은 요청 → FAILED (워커가 죽은 경우)
+    """
+    limit = now - timedelta(minutes=settings.STALE_JOB_MIN)
+    job_ids = InspectionJob.objects.filter(
+        status__in=[JobStatus.PENDING, JobStatus.RUNNING], created_at__lt=limit
+    ).values_list("id", flat=True)
+    failed = []
+    for job_id in list(job_ids):
+        with transaction.atomic():
+            # 그 사이 끝난 요청은 건드리지 않게 잠그고 상태를 다시 봄
+            job = InspectionJob.objects.select_for_update().get(id=job_id)
+            if job.status in (JobStatus.PENDING, JobStatus.RUNNING):
+                fail_job(job, "stale job (worker lost)")
+                failed.append(job)
+    return failed
