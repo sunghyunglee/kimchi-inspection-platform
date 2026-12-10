@@ -142,6 +142,12 @@ DETECT_MIN_CONF = 0.3
 NG_CONF = 0.5
 RULE_VERSION = "R1.0"
 
+# 경보 점검 (PL-05). 검사 공백·감시 카메라 점검 기준(분), "흐르는 중"·"최근 사진" 판단 창(초), 멈춘 요청 기준(분)
+GAP_THRESHOLD_MIN = 5
+MONITOR_NO_MOTION_MIN = 5
+FLOW_WINDOW_SEC = 60
+STALE_JOB_MIN = 2
+
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
