@@ -1130,3 +1130,151 @@ class ReviewAPITest(APITestCase):
         self.assertEqual(data["decision"], Decision.UNKNOWN)
         self.assertEqual(data["final_decision"], Decision.NG)
         self.assertEqual(data["review"]["reviewer_name"], "김작업")
+
+
+class CorrectionAPITest(APITestCase):
+    """
+    U-05 판정 정정 (SCR-03-2, 관리자)
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.model = AIModel.objects.create(
+            model_key="yolo-kimchi-v1.0",
+            model_name="YOLO 이물 검출",
+            model_version="v1.0",
+            weight_path="weights/best.pt",
+        )
+        cls.session = InspectionSession.objects.create(started_by=cls.worker)
+        cls.ok_job = cls.make_job(14, Decision.OK)
+        cls.unknown_job = cls.make_job(15, Decision.UNKNOWN)
+        cls.reviewed_job = cls.make_job(16, Decision.UNKNOWN)
+        ManualReview.objects.create(
+            inference_event=cls.reviewed_job.event,
+            reviewer=cls.worker,
+            review_decision=ReviewDecision.OK,
+        )
+        cls.failed_job = cls.make_job(17, None, status=JobStatus.FAILED)
+
+    @classmethod
+    def make_job(cls, minute, decision, status=JobStatus.SUCCESS):
+        scheduled_at = timezone.make_aware(datetime(2026, 12, 10, 10, minute))
+        job = InspectionJob.objects.create(
+            session=cls.session,
+            device=cls.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=scheduled_at,
+            status=status,
+        )
+        if decision:
+            InferenceEvent.objects.create(
+                job=job,
+                ai_model=cls.model,
+                frame_ref=f"frames/2026/12/10/10{minute}00.jpg",
+                predicted_label="clean",
+                decision=decision,
+                rule_version="R1.0",
+                detect_count=0,
+                captured_at=scheduled_at,
+            )
+        return job
+
+    def post(self, job, user=None, **data):
+        self.client.force_authenticate(user or self.admin)
+        url = reverse("inspection-corrections", args=[job.id])
+        return self.client.post(url, data, format="json")
+
+    def test_admin_only(self):
+        data = {"after_decision": "NG", "correction_reason": "비닐 확인"}
+        response = self.post(self.ok_job, user=self.worker, **data)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(None)
+        url = reverse("inspection-corrections", args=[self.ok_job.id])
+        response = self.client.post(url, data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    @mock.patch("apps.inspections.services.broadcast")
+    def test_correct_ok_to_ng(self, broadcast):
+        # TC-03: 10:30 관리자가 OK → NG 정정, 원래 AI 판정은 남음
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.post(
+                self.ok_job,
+                after_decision="NG",
+                correction_reason="사진 우측 하단 비닐 확인",
+            )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["before_decision"], "OK")
+        self.assertEqual(response.data["after_decision"], "NG")
+        self.assertEqual(response.data["corrected_by_name"], "박관리")
+        self.assertEqual(response.data["inference_event"], self.ok_job.event.id)
+        self.ok_job.event.refresh_from_db()
+        self.assertEqual(self.ok_job.event.decision, Decision.OK)
+        self.assertEqual(broadcast.call_args.args[0], "correction.created")
+        url = reverse("inspection-detail", args=[self.ok_job.id])
+        self.assertEqual(self.client.get(url).data["final_decision"], Decision.NG)
+
+    def test_before_is_review_decision(self):
+        response = self.post(
+            self.reviewed_job, after_decision="NG", correction_reason="재확인 결과 이물"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["before_decision"], "OK")
+
+    def test_second_correction_starts_from_latest(self):
+        self.post(self.ok_job, after_decision="NG", correction_reason="비닐 확인")
+        response = self.post(
+            self.ok_job, after_decision="OK", correction_reason="비닐이 아니라 배추잎"
+        )
+        self.assertEqual(response.data["before_decision"], "NG")
+        url = reverse("inspection-detail", args=[self.ok_job.id])
+        data = self.client.get(url).data
+        self.assertEqual(data["final_decision"], Decision.OK)
+        self.assertEqual(len(data["corrections"]), 2)
+
+    def test_same_decision_rejected(self):
+        response = self.post(self.ok_job, after_decision="OK", correction_reason="확인")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["detail"], "정정 전과 같은 판정입니다.")
+
+    def test_unknown_without_review_rejected(self):
+        response = self.post(
+            self.unknown_job, after_decision="NG", correction_reason="확인"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data["detail"],
+            "판정불가 결과는 먼저 재검수해야 정정할 수 있습니다.",
+        )
+
+    def test_reason_required(self):
+        response = self.post(self.ok_job, after_decision="NG", correction_reason=" ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("correction_reason", response.data)
+        self.assertFalse(DecisionCorrection.objects.exists())
+
+    def test_failed_job_rejected(self):
+        response = self.post(
+            self.failed_job, after_decision="NG", correction_reason="확인"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data["detail"],
+            "검사 결과가 없는 요청(검사 실패)은 정정할 수 없습니다.",
+        )
