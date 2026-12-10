@@ -1,16 +1,25 @@
+import shutil
+import tempfile
 import uuid
+from datetime import datetime
+from io import StringIO
+from pathlib import Path
 
 from apps.accounts.models import User, UserRole
 from apps.ai_gateway.models import AIModel
+from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.devices.models import Device, DeviceRole, DeviceType
+from django.conf import settings
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from . import services
 from .models import (
     Decision,
     DecisionCorrection,
@@ -18,6 +27,7 @@ from .models import (
     InferenceEvent,
     InspectionJob,
     InspectionSession,
+    JobStatus,
     ManualReview,
     ReviewDecision,
     SessionStatus,
@@ -375,3 +385,135 @@ class SessionAPITest(APITestCase):
     def test_get_not_allowed(self):
         response = self.client.get(self.start_url)
         self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+
+class CreateInspectionJobTest(TestCase):
+    """
+    PL-01 요청 생성 (run_inspection_once 1회분)
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+
+    def setUp(self):
+        media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, media)
+        override = override_settings(MEDIA_ROOT=media, FRAME_DIR=media / "frames")
+        override.enable()
+        self.addCleanup(override.disable)
+        self.day_dir = media / "frames" / "2026" / "12" / "10"
+        self.day_dir.mkdir(parents=True)
+        self.now = timezone.make_aware(datetime(2026, 12, 10, 10, 16, 5))
+        self.session = InspectionSession.objects.create(started_by=self.worker)
+
+    def put_frame(self, hhmmss):
+        (self.day_dir / f"{hhmmss}.jpg").write_bytes(b"jpg")
+
+    def at(self, hour, minute, second=0):
+        return timezone.make_aware(datetime(2026, 12, 10, hour, minute, second))
+
+    def test_no_running_session(self):
+        self.session.status = SessionStatus.STOPPED
+        self.session.ended_by = self.worker
+        self.session.ended_at = self.now
+        self.session.save()
+        self.put_frame("101600")
+        result = services.create_inspection_job(now=self.now)
+        self.assertIsNone(result.job)
+        self.assertEqual(result.skip_reason, "가동 중인 검사가 없습니다.")
+
+    def test_no_active_camera(self):
+        Device.objects.filter(pk=self.camera.pk).update(is_active=False)
+        self.put_frame("101600")
+        result = services.create_inspection_job(now=self.now)
+        self.assertIsNone(result.job)
+        self.assertEqual(result.skip_reason, "사용 중인 검사 카메라가 없습니다.")
+
+    def test_no_new_frame_makes_nothing(self):
+        # BR-15: 라인 정지 구간은 요청도 실패도 없음
+        result = services.create_inspection_job(now=self.now)
+        self.assertIsNone(result.job)
+        self.assertEqual(result.skip_reason, "새 사진이 없습니다.")
+        self.assertEqual(InspectionJob.objects.count(), 0)
+        self.camera.refresh_from_db()
+        self.assertIsNone(self.camera.last_seen_at)
+
+    def test_create_job_from_latest_frame(self):
+        self.put_frame("101400")
+        self.put_frame("101530")
+        result = services.create_inspection_job(now=self.now)
+        job = result.job
+        self.assertEqual(job.status, JobStatus.PENDING)
+        self.assertEqual(job.device, self.camera)
+        self.assertEqual(job.scheduled_at, self.at(10, 15))
+        self.assertEqual(
+            job.request_key, services.make_request_key(self.session.id, self.at(10, 15))
+        )
+        self.assertEqual(result.frame_ref, "frames/2026/12/10/101530.jpg")
+        self.assertEqual(result.captured_at, self.at(10, 15, 30))
+        self.camera.refresh_from_db()
+        self.assertEqual(self.camera.last_seen_at, self.now)
+
+    def test_frame_before_last_seen_ignored(self):
+        Device.objects.filter(pk=self.camera.pk).update(last_seen_at=self.at(10, 15, 2))
+        self.put_frame("101500")
+        result = services.create_inspection_job(now=self.now)
+        self.assertIsNone(result.job)
+        self.put_frame("101600")
+        result = services.create_inspection_job(now=self.now)
+        self.assertEqual(result.job.scheduled_at, self.at(10, 16))
+
+    def test_same_round_twice_rejected(self):
+        # TC-05 ①: 같은 회차 요청 생성이 두 번 실행돼도 요청 1건
+        self.put_frame("101600")
+        services.create_inspection_job(now=self.now)
+        Device.objects.filter(pk=self.camera.pk).update(last_seen_at=None)
+        result = services.create_inspection_job(now=self.now)
+        self.assertIsNone(result.job)
+        self.assertEqual(result.skip_reason, "같은 회차 요청이 이미 있습니다.")
+        self.assertEqual(InspectionJob.objects.count(), 1)
+        self.camera.refresh_from_db()
+        self.assertIsNone(self.camera.last_seen_at)
+
+    def test_open_gap_alert_resolved(self):
+        # BR-07: 13:15 커넥터 재연결처럼 사진이 다시 들어오면 검사 공백 경보 해소
+        gap = Alert.objects.create(
+            device=self.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            gap_started_at=self.at(10, 5),
+        )
+        self.put_frame("101600")
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            services.create_inspection_job(now=self.now)
+        gap.refresh_from_db()
+        self.assertEqual(gap.status, AlertStatus.RESOLVED)
+        self.assertEqual(gap.gap_ended_at, self.now)
+        self.assertEqual(gap.resolved_at, self.now)
+        self.assertIsNone(gap.resolved_by)
+        self.assertEqual(len(callbacks), 2)
+
+    def test_command_without_frame(self):
+        out = StringIO()
+        call_command("run_inspection_once", stdout=out)
+        self.assertIn("요청을 만들지 않았습니다: 새 사진이 없습니다.", out.getvalue())
+
+    def test_command_creates_job(self):
+        now = timezone.localtime()
+        frame_dir = settings.FRAME_DIR / now.strftime("%Y/%m/%d")
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        (frame_dir / f"{now:%H%M%S}.jpg").write_bytes(b"jpg")
+        out = StringIO()
+        call_command("run_inspection_once", stdout=out)
+        self.assertIn("생성: 회차", out.getvalue())
+        self.assertEqual(InspectionJob.objects.count(), 1)

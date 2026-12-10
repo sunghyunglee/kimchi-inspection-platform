@@ -126,6 +126,8 @@ AUTH_USER_MODEL = "accounts.User"
 MEDIA_URL = "/media/"
 # 실제 업로드 파일 저장 폴더
 MEDIA_ROOT = BASE_DIR / "media"
+# 검사 카메라 사진 폴더 (frames/YYYY/MM/DD/HHMMSS.jpg), frame_ref는 MEDIA_ROOT 기준 경로
+FRAME_DIR = MEDIA_ROOT / "frames"
 
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
