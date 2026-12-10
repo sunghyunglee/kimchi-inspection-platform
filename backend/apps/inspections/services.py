@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from apps.ai_gateway.models import RawInferenceLog
+from apps.ai_gateway.models import AIModel, RawInferenceLog
 from apps.ai_gateway.services import call_predict
 from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.common.realtime import broadcast
@@ -13,10 +13,19 @@ from apps.devices.models import Device, DeviceRole
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
-from .models import InspectionJob, InspectionSession, JobStatus, SessionStatus
+from .models import (
+    Decision,
+    DetectionResult,
+    InferenceEvent,
+    InspectionJob,
+    InspectionSession,
+    JobStatus,
+    SessionStatus,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +199,7 @@ def run_inference(job_id, frame_ref, captured_at):
     """
     PL-02 AI 호출 · 원천 저장 (트랜잭션 밖에서 호출)
     시도마다 원천 1줄을 바로 커밋하고, 4번 모두 실패하면 요청을 FAILED로 닫음
-    HTTP 200을 받으면 그 원천을 돌려줌 (정제 PL-03은 다음 단계에서 이어 붙임)
+    HTTP 200을 받으면 그 원천으로 정제(PL-03)까지 하고 검사 결과를 돌려줌
     """
     # 같은 작업이 두 번 전달돼도 한 번만 실행 (조건부 UPDATE)
     started = InspectionJob.objects.filter(id=job_id, status=JobStatus.PENDING).update(
@@ -234,7 +243,7 @@ def run_inference(job_id, frame_ref, captured_at):
             # CK-08: 이미 기록된 시도
             return None
         if result.http_status == 200:
-            return raw_log
+            return refine_inference(job, raw_log)
         errors.append(result.error)
         if attempt_no < max_attempts:
             time.sleep(settings.AI_RETRY_BACKOFF_SEC[attempt_no - 1])
@@ -243,6 +252,127 @@ def run_inference(job_id, frame_ref, captured_at):
     summary = ", ".join(f"{error} x{count}" for error, count in Counter(errors).items())
     fail_job(job, f"FastAPI {summary}")
     return None
+
+
+RESPONSE_FIELDS = ("model_key", "predicted_label", "detections", "frame_quality")
+DETECTION_FIELDS = ("class_id", "class_name", "box_confidence", "bbox")
+
+
+def refine_inference(job, raw_log):
+    """
+    PL-03 정제: 마지막 성공 원천(HTTP 200)으로 결과·검출·UNKNOWN 경보·요청 SUCCESS를
+    한 트랜잭션에서 저장. 응답이 깨졌거나 모르는 모델이면 판정 없이 FAILED (원천은 남음)
+    """
+    payload = raw_log.response_payload
+    if not is_valid_response(payload):
+        fail_job(job, "invalid response")
+        return None
+    ai_model = AIModel.objects.filter(model_key=payload["model_key"]).first()
+    if ai_model is None:
+        fail_job(job, "unknown model_key")
+        return None
+
+    decision, reasons = judge(payload)
+    # 0.3 미만 박스는 노이즈로 보고 원천에만 남김
+    detections = [
+        d
+        for d in payload["detections"]
+        if d["box_confidence"] >= settings.DETECT_MIN_CONF
+    ]
+    finished_at = timezone.now()
+    try:
+        with transaction.atomic():
+            event = InferenceEvent.objects.create(
+                job=job,
+                ai_model=ai_model,
+                frame_ref=raw_log.request_payload["frame_ref"],
+                predicted_label=payload["predicted_label"],
+                max_confidence=payload.get("max_confidence"),
+                decision=decision,
+                rule_version=settings.RULE_VERSION,
+                detect_count=len(detections),
+                reasons=reasons,
+                captured_at=parse_datetime(raw_log.request_payload["captured_at"]),
+            )
+            DetectionResult.objects.bulk_create(
+                [
+                    DetectionResult(
+                        inference_event=event,
+                        class_id=d["class_id"],
+                        class_name=d["class_name"],
+                        box_confidence=d["box_confidence"],
+                        bbox=d["bbox"],
+                    )
+                    for d in detections
+                ]
+            )
+            alert = None
+            if decision == Decision.UNKNOWN:
+                # BR-05: 판정불가는 재검수 경보 1건
+                alert = Alert.objects.create(
+                    alert_type=AlertType.UNKNOWN,
+                    inference_event=event,
+                    device=job.device,
+                    message="판정불가: 육안 재검수 필요",
+                )
+            job.status = JobStatus.SUCCESS
+            job.finished_at = finished_at
+            job.durations_ms = {
+                "ai_http": ms_between(raw_log.requested_at, raw_log.received_at),
+                "total": ms_between(job.created_at, finished_at),
+            }
+            job.save(
+                update_fields=["status", "finished_at", "durations_ms", "updated_at"]
+            )
+            transaction.on_commit(lambda: broadcast_event_created(event))
+            if alert:
+                transaction.on_commit(lambda: broadcast_alert_opened(alert))
+    except IntegrityError:
+        # TC-06: 같은 요청의 결과가 이미 있음 (InferenceEvent.job_id UNIQUE)
+        return None
+    return event
+
+
+def is_valid_response(payload):
+    """
+    응답 검사: 필수 필드, 검출 항목 형식, 신뢰도 0~1 (12 문서 10.1)
+    """
+    if not isinstance(payload, dict) or not all(f in payload for f in RESPONSE_FIELDS):
+        return False
+    max_confidence = payload.get("max_confidence")
+    if max_confidence is not None and not is_confidence(max_confidence):
+        return False
+    detections = payload["detections"]
+    return isinstance(detections, list) and all(
+        isinstance(d, dict)
+        and all(f in d for f in DETECTION_FIELDS)
+        and is_confidence(d["box_confidence"])
+        for d in detections
+    )
+
+
+def is_confidence(value):
+    return isinstance(value, (int, float)) and 0 <= value <= 1
+
+
+def judge(payload):
+    """
+    판정 규칙 R1.0 (03 문서 4장): 위에서부터 처음 맞는 조건으로 판정
+    """
+    sure = [d for d in payload["detections"] if d["box_confidence"] >= settings.NG_CONF]
+    if sure:
+        return Decision.NG, [
+            f"foreign_object:{d['class_name']}:{d['box_confidence']:.2f}" for d in sure
+        ]
+    if payload["frame_quality"] != "ok":
+        return Decision.UNKNOWN, [f"frame_quality:{payload['frame_quality']}"]
+    max_confidence = payload.get("max_confidence")
+    if (
+        max_confidence is not None
+        and settings.DETECT_MIN_CONF <= max_confidence < settings.NG_CONF
+    ):
+        return Decision.UNKNOWN, [f"low_confidence:{max_confidence:.2f}"]
+    return Decision.OK, []
 
 
 def fail_job(job, error_message):
@@ -307,5 +437,36 @@ def broadcast_job_failed(job):
             "scheduled_at": job.scheduled_at,
             "error_message": job.error_message,
             "finished_at": job.finished_at,
+        },
+    )
+
+
+def broadcast_event_created(event):
+    broadcast(
+        "event.created",
+        {
+            "id": event.id,
+            "job_id": event.job_id,
+            "decision": event.decision,
+            "max_confidence": event.max_confidence,
+            "detect_count": event.detect_count,
+            "frame_ref": event.frame_ref,
+            "captured_at": event.captured_at,
+            "recorded_at": event.recorded_at,
+        },
+    )
+
+
+def broadcast_alert_opened(alert):
+    broadcast(
+        "alert.opened",
+        {
+            "id": alert.id,
+            "alert_type": alert.alert_type,
+            "device_id": alert.device_id,
+            "inference_event_id": alert.inference_event_id,
+            "message": alert.message,
+            "gap_started_at": alert.gap_started_at,
+            "created_at": alert.created_at,
         },
     )

@@ -1,14 +1,14 @@
 import shutil
 import tempfile
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from unittest import mock
 
 from apps.accounts.models import User, UserRole
 from apps.ai_gateway.models import AIModel, RawInferenceLog
-from apps.ai_gateway.services import PredictResult
+from apps.ai_gateway.services import MOCK_RESPONSE, PredictResult
 from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.devices.models import Device, DeviceRole, DeviceType
 from django.conf import settings
@@ -512,6 +512,7 @@ class CreateInspectionJobTest(TestCase):
 
     @override_settings(AI_USE_MOCK=True)
     def test_command_creates_job(self):
+        call_command("loaddata", "mock_model", verbosity=0)
         now = timezone.localtime()
         frame_dir = settings.FRAME_DIR / now.strftime("%Y/%m/%d")
         frame_dir.mkdir(parents=True, exist_ok=True)
@@ -519,16 +520,17 @@ class CreateInspectionJobTest(TestCase):
         out = StringIO()
         call_command("run_inspection_once", stdout=out)
         self.assertIn("생성: 회차", out.getvalue())
-        self.assertIn("AI 응답 저장: 시도 1, HTTP 200", out.getvalue())
-        self.assertEqual(InspectionJob.objects.count(), 1)
+        self.assertIn("판정 OK: 검출 0개", out.getvalue())
+        self.assertEqual(InspectionJob.objects.get().status, JobStatus.SUCCESS)
         self.assertEqual(RawInferenceLog.objects.count(), 1)
+        self.assertEqual(InferenceEvent.objects.count(), 1)
 
 
 TIMEOUT = PredictResult(error="timeout")
 SERVER_ERROR = PredictResult(
     http_status=500, response_payload={"error": "inference_error"}, error="HTTP 500"
 )
-OK_RESPONSE = PredictResult(http_status=200, response_payload={"model_key": "mock"})
+OK_RESPONSE = PredictResult(http_status=200, response_payload=MOCK_RESPONSE)
 
 
 @mock.patch("apps.inspections.services.time.sleep")
@@ -536,6 +538,8 @@ class RunInferenceTest(TestCase):
     """
     PL-02 AI 호출 · 원천 저장
     """
+
+    fixtures = ["mock_model"]
 
     @classmethod
     def setUpTestData(cls):
@@ -573,7 +577,9 @@ class RunInferenceTest(TestCase):
         return services.run_inference(self.job.id, self.frame_ref, self.captured_at)
 
     def test_mock_success_saves_one_raw_log(self, sleep):
-        raw_log = self.run_inference()
+        event = self.run_inference()
+        self.assertEqual(event.decision, Decision.OK)
+        raw_log = RawInferenceLog.objects.get(job=self.job)
         self.assertEqual(raw_log.attempt_no, 1)
         self.assertEqual(raw_log.http_status, 200)
         self.assertEqual(raw_log.response_payload["model_key"], "mock")
@@ -587,7 +593,7 @@ class RunInferenceTest(TestCase):
             },
         )
         self.job.refresh_from_db()
-        self.assertEqual(self.job.status, JobStatus.RUNNING)
+        self.assertEqual(self.job.status, JobStatus.SUCCESS)
         self.assertEqual(self.job.retry_count, 0)
         sleep.assert_not_called()
 
@@ -611,13 +617,12 @@ class RunInferenceTest(TestCase):
     @mock.patch("apps.inspections.services.call_predict")
     def test_retry_then_success(self, call_predict, sleep):
         call_predict.side_effect = [TIMEOUT, SERVER_ERROR, OK_RESPONSE]
-        raw_log = self.run_inference()
-        self.assertEqual(raw_log.attempt_no, 3)
+        self.assertIsNotNone(self.run_inference())
         logs = RawInferenceLog.objects.filter(job=self.job).order_by("attempt_no")
         self.assertEqual([log.http_status for log in logs], [None, 500, 200])
         self.assertEqual(logs[1].response_payload, {"error": "inference_error"})
         self.job.refresh_from_db()
-        self.assertEqual(self.job.status, JobStatus.RUNNING)
+        self.assertEqual(self.job.status, JobStatus.SUCCESS)
         self.assertEqual(self.job.retry_count, 2)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
 
@@ -647,3 +652,159 @@ class RunInferenceTest(TestCase):
         self.run_inference()
         self.job.refresh_from_db()
         self.assertEqual(self.job.error_message, "FastAPI timeout x3, HTTP 500 x1")
+
+
+@override_settings(DETECT_MIN_CONF=0.3, NG_CONF=0.5, RULE_VERSION="R1.0")
+class RefineInferenceTest(TestCase):
+    """
+    PL-03 정제 · 판정 규칙 R1.0
+    """
+
+    fixtures = ["mock_model"]
+
+    @classmethod
+    def setUpTestData(cls):
+        worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.session = InspectionSession.objects.create(started_by=worker)
+
+    def setUp(self):
+        self.captured_at = timezone.make_aware(datetime(2026, 12, 10, 10, 15))
+        self.job = InspectionJob.objects.create(
+            session=self.session,
+            device=self.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=self.captured_at,
+            status=JobStatus.RUNNING,
+        )
+
+    def refine(self, drop=(), **changes):
+        payload = {
+            "model_key": "mock",
+            "predicted_label": "clean",
+            "max_confidence": None,
+            "detections": [],
+            "frame_quality": "ok",
+            "elapsed_ms": 0,
+        }
+        payload.update(changes)
+        for key in drop:
+            payload.pop(key)
+        requested_at = timezone.now()
+        raw_log = RawInferenceLog.objects.create(
+            job=self.job,
+            attempt_no=1,
+            request_payload={
+                "request_key": str(self.job.request_key),
+                "device_code": "CAM-01",
+                "frame_ref": "frames/2026/12/10/101500.jpg",
+                "captured_at": "2026-12-10T01:15:00Z",
+            },
+            response_payload=payload,
+            http_status=200,
+            requested_at=requested_at,
+            received_at=requested_at + timedelta(milliseconds=158),
+        )
+        return services.refine_inference(self.job, raw_log)
+
+    def box(self, class_id, class_name, confidence):
+        return {
+            "class_id": class_id,
+            "class_name": class_name,
+            "box_confidence": confidence,
+            "bbox": [120, 40, 210, 130],
+        }
+
+    def test_no_detection_is_ok(self):
+        event = self.refine()
+        self.assertEqual(event.decision, Decision.OK)
+        self.assertEqual(event.reasons, [])
+        self.assertEqual(event.detect_count, 0)
+        self.assertEqual(event.rule_version, "R1.0")
+        self.assertEqual(event.frame_ref, "frames/2026/12/10/101500.jpg")
+        self.assertEqual(event.captured_at, self.captured_at)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.SUCCESS)
+        self.assertIsNotNone(self.job.finished_at)
+        self.assertEqual(self.job.durations_ms["ai_http"], 158)
+        self.assertIn("total", self.job.durations_ms)
+        self.assertFalse(Alert.objects.exists())
+
+    def test_sure_box_is_ng_and_weak_box_dropped(self):
+        event = self.refine(
+            predicted_label="foreign_object",
+            max_confidence=0.88,
+            detections=[
+                self.box(1, "plastic_stone_metal", 0.88),
+                self.box(2, "twig", 0.35),
+                self.box(0, "leaf", 0.12),
+            ],
+        )
+        self.assertEqual(event.decision, Decision.NG)
+        self.assertEqual(event.reasons, ["foreign_object:plastic_stone_metal:0.88"])
+        self.assertEqual(event.detect_count, 2)
+        names = set(event.detections.values_list("class_name", flat=True))
+        self.assertEqual(names, {"plastic_stone_metal", "twig"})
+        self.assertFalse(Alert.objects.exists())
+
+    def test_sure_box_wins_over_bad_frame(self):
+        # 1번 조건(NG)을 먼저 봄
+        event = self.refine(
+            max_confidence=0.6,
+            detections=[self.box(1, "plastic_stone_metal", 0.6)],
+            frame_quality="blur",
+        )
+        self.assertEqual(event.decision, Decision.NG)
+
+    @mock.patch("apps.inspections.services.broadcast")
+    def test_bad_frame_is_unknown_with_alert(self, broadcast):
+        with self.captureOnCommitCallbacks(execute=True):
+            event = self.refine(frame_quality="blur")
+        self.assertEqual(event.decision, Decision.UNKNOWN)
+        self.assertEqual(event.reasons, ["frame_quality:blur"])
+        alert = Alert.objects.get()
+        self.assertEqual(alert.alert_type, AlertType.UNKNOWN)
+        self.assertEqual(alert.status, AlertStatus.OPEN)
+        self.assertEqual(alert.inference_event, event)
+        self.assertEqual(alert.device, self.camera)
+        self.assertEqual(alert.message, "판정불가: 육안 재검수 필요")
+        sent = [c.args[0] for c in broadcast.call_args_list]
+        self.assertEqual(sent, ["event.created", "alert.opened"])
+
+    def test_low_confidence_is_unknown(self):
+        # TC-02: 최고 신뢰도 0.41
+        event = self.refine(max_confidence=0.41, detections=[self.box(2, "twig", 0.41)])
+        self.assertEqual(event.decision, Decision.UNKNOWN)
+        self.assertEqual(event.reasons, ["low_confidence:0.41"])
+        self.assertEqual(event.detect_count, 1)
+        self.assertEqual(Alert.objects.count(), 1)
+
+    def test_missing_field_fails(self):
+        self.assertIsNone(self.refine(drop=["frame_quality"]))
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.FAILED)
+        self.assertEqual(self.job.error_message, "invalid response")
+        self.assertFalse(InferenceEvent.objects.exists())
+
+    def test_unknown_model_key_fails(self):
+        self.assertIsNone(self.refine(model_key="yolo-unknown"))
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.FAILED)
+        self.assertEqual(self.job.error_message, "unknown model_key")
+        self.assertFalse(InferenceEvent.objects.exists())
+        self.assertEqual(RawInferenceLog.objects.count(), 1)
+
+    def test_second_refine_ignored(self):
+        # TC-06: 같은 요청의 결과는 1건
+        first = self.refine()
+        raw_log = RawInferenceLog.objects.get(job=self.job)
+        self.assertIsNone(services.refine_inference(self.job, raw_log))
+        self.assertEqual(InferenceEvent.objects.get(), first)

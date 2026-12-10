@@ -137,6 +137,11 @@ AI_TIMEOUT_SEC = 5
 AI_MAX_RETRY = 3
 AI_RETRY_BACKOFF_SEC = [1, 2, 4]
 
+# 판정 규칙 R1.0 (PL-03). 검출 저장 기준, NG 기준. 값을 바꾸면 RULE_VERSION을 올림
+DETECT_MIN_CONF = 0.3
+NG_CONF = 0.5
+RULE_VERSION = "R1.0"
+
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
