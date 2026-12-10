@@ -27,6 +27,7 @@ from .models import (
     InspectionJob,
     InspectionSession,
     JobStatus,
+    ManualReview,
     SessionStatus,
 )
 
@@ -47,6 +48,12 @@ class NoRunningSession(APIException):
     status_code = status.HTTP_409_CONFLICT
     default_detail = "가동 중인 검사가 없습니다."
     default_code = "no_running_session"
+
+
+class AlreadyReviewed(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "이미 재검수한 결과입니다."
+    default_code = "already_reviewed"
 
 
 def get_running_session():
@@ -534,3 +541,53 @@ def filter_inspection_history(queryset, filters):
     if filters.get("final"):
         queryset = queryset.filter(final_decision=filters["final"])
     return queryset
+
+
+def create_review(user, inference_event, review_decision, note=""):
+    """
+    U-03 육안 재검수 저장 + 같은 결과의 열린 판정불가 경보 자동 해소 (한 트랜잭션)
+    결과당 1건이며 저장한 재검수는 고치지 않음 (틀렸으면 관리자가 판정 정정)
+    """
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            review = ManualReview.objects.create(
+                inference_event=inference_event,
+                reviewer=user,
+                review_decision=review_decision,
+                note=note,
+                reviewed_at=now,
+            )
+            alerts = list(
+                Alert.objects.filter(
+                    inference_event=inference_event,
+                    alert_type=AlertType.UNKNOWN,
+                    status=AlertStatus.OPEN,
+                )
+            )
+            for alert in alerts:
+                # 자동 해소라 해소자는 비워 둠
+                alert.status = AlertStatus.RESOLVED
+                alert.resolved_at = now
+                alert.save(update_fields=["status", "resolved_at", "updated_at"])
+            transaction.on_commit(lambda: broadcast_review_created(review))
+            for alert in alerts:
+                transaction.on_commit(
+                    lambda alert=alert: broadcast_alert_resolved(alert)
+                )
+    except IntegrityError:
+        # inference_event_id UNIQUE: 같은 결과를 이미 재검수함
+        raise AlreadyReviewed()
+    return review
+
+
+def broadcast_review_created(review):
+    broadcast(
+        "review.created",
+        {
+            "id": review.id,
+            "inference_event_id": review.inference_event_id,
+            "review_decision": review.review_decision,
+            "reviewed_at": review.reviewed_at,
+        },
+    )

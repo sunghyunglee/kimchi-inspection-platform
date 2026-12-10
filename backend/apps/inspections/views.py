@@ -10,6 +10,8 @@ from .serializers import (
     InspectionHistoryQuerySerializer,
     InspectionHistorySerializer,
     InspectionSessionSerializer,
+    ManualReviewSerializer,
+    ReviewCreateSerializer,
     SessionStopSerializer,
 )
 
@@ -96,3 +98,21 @@ class InspectionViewSet(
         if self.action == "retrieve":
             return InspectionDetailSerializer
         return InspectionHistorySerializer
+
+
+class ReviewViewSet(viewsets.GenericViewSet):
+    """
+    육안 재검수 API (SCR-02·SCR-04, 작업자·관리자)
+    - POST /api/v1/reviews/ : U-03 재검수 저장 (판정불가 결과 1건당 1번)
+    """
+
+    serializer_class = ReviewCreateSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def create(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        review = services.create_review(request.user, **serializer.validated_data)
+        return Response(
+            ManualReviewSerializer(review).data, status=status.HTTP_201_CREATED
+        )
