@@ -1,3 +1,5 @@
+from apps.alerts.serializers import AlertSerializer
+from apps.devices.models import Device
 from rest_framework import serializers
 
 from .models import (
@@ -229,3 +231,68 @@ class CorrectionCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = DecisionCorrection
         fields = ["after_decision", "correction_reason"]
+
+
+class LiveCameraSerializer(serializers.ModelSerializer):
+    """
+    실시간 현황의 카메라 상태 (SCR-02-E04): 검사 카메라 마지막 사진, 감시 카메라 움직임
+    """
+
+    class Meta:
+        model = Device
+        fields = [
+            "id",
+            "device_code",
+            "device_role",
+            "last_seen_at",
+            "last_motion_at",
+            "motion_started_at",
+        ]
+        read_only_fields = fields
+
+
+class HourlyCountSerializer(serializers.Serializer):
+    """
+    시간대별 AI 판정 수 (KPI-09, 한국시간 기준 시)
+    """
+
+    hour = serializers.IntegerField()
+    ok = serializers.IntegerField()
+    ng = serializers.IntegerField()
+    unknown = serializers.IntegerField()
+
+
+class TodayKpiSerializer(serializers.Serializer):
+    """
+    오늘 KPI (SCR-02-E10, 05 문서 KPI-01~09·KPI-16). 비율이 null이면 N/A
+    """
+
+    date = serializers.DateField()
+    total = serializers.IntegerField()
+    ok = serializers.IntegerField()
+    ng = serializers.IntegerField()
+    unknown = serializers.IntegerField()
+    defect_rate = serializers.FloatField(allow_null=True)
+    defect_rate_30m = serializers.FloatField(allow_null=True)
+    unknown_rate = serializers.FloatField(allow_null=True)
+    failure_rate = serializers.FloatField(allow_null=True)
+    avg_ai_ms = serializers.IntegerField(allow_null=True)
+    review_waiting = serializers.IntegerField()
+    gap_open = serializers.BooleanField()
+    hourly = HourlyCountSerializer(many=True)
+
+
+class LiveStateSerializer(serializers.Serializer):
+    """
+    실시간 현황 응답 (SCR-02): 가동 세션, 카메라, 사용 중 모델·규칙, 최신 결과 20건, 열린 경보, 오늘 KPI
+    가동 중 세션이 없으면 session = null, 사용 중 모델이 없으면 model_key = null
+    """
+
+    session = InspectionSessionSerializer(allow_null=True)
+    cameras = LiveCameraSerializer(many=True)
+    line_flowing = serializers.BooleanField()
+    model_key = serializers.CharField(source="active_model.model_key", default=None)
+    rule_version = serializers.CharField()
+    recent = InspectionHistorySerializer(many=True)
+    open_alerts = AlertSerializer(many=True)
+    kpi = TodayKpiSerializer()

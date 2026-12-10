@@ -4,6 +4,7 @@ from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from . import services
 from .serializers import (
@@ -13,6 +14,7 @@ from .serializers import (
     InspectionHistoryQuerySerializer,
     InspectionHistorySerializer,
     InspectionSessionSerializer,
+    LiveStateSerializer,
     ManualReviewSerializer,
     ReviewCreateSerializer,
     SessionStopSerializer,
@@ -137,3 +139,16 @@ class ReviewViewSet(viewsets.GenericViewSet):
         return Response(
             ManualReviewSerializer(review).data, status=status.HTTP_201_CREATED
         )
+
+
+class LiveStateAPIView(APIView):
+    """
+    실시간 현황 API (SCR-02, 로그인 사용자)
+    - GET /api/v1/inspection/live/ : 최신 결과 20건, 열린 경보, 오늘 KPI, 재검수 대기
+    화면 진입과 WebSocket 재연결 때 한 번에 받음 (그 뒤 변화는 WebSocket)
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        return Response(LiveStateSerializer(services.build_live_state()).data)

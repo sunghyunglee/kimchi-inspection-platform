@@ -1278,3 +1278,185 @@ class CorrectionAPITest(APITestCase):
             response.data["detail"],
             "검사 결과가 없는 요청(검사 실패)은 정정할 수 없습니다.",
         )
+
+
+class LiveStateTest(APITestCase):
+    """
+    실시간 현황 (SCR-02): 오늘 KPI는 05 문서 4장 예와 같은 값
+    결과 4건(AI OK 2, NG 1, UNKNOWN 1), 요청 5건(FAILED 1) → 불량률 33.3, 판정불가율 25.0, 실패율 20.0
+    """
+
+    url = reverse("inspection-live")
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.monitor = Device.objects.create(
+            device_code="MON-01",
+            device_name="감시 카메라",
+            device_role=DeviceRole.MONITOR,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+            last_motion_at=cls.at(10, 29, 40),
+        )
+        cls.model = AIModel.objects.create(
+            model_key="yolo-kimchi-v1.0",
+            model_name="YOLO 이물 검출",
+            model_version="v1.0",
+            weight_path="weights/best.pt",
+            is_active=True,
+        )
+        cls.session = InspectionSession.objects.create(
+            started_by=cls.worker, started_at=cls.at(8, 0)
+        )
+        cls.make_job(9, 50, Decision.NG, ai_http=200)
+        cls.make_job(10, 1, Decision.OK, ai_http=100)
+        cls.make_job(10, 2, Decision.OK, ai_http=300)
+        cls.unknown = cls.make_job(10, 4, Decision.UNKNOWN, ai_http=200)
+        cls.make_job(10, 5, None, status=JobStatus.FAILED)
+        # 어제 결과는 오늘 KPI에 안 들어감
+        cls.make_job(15, 0, Decision.OK, ai_http=900, day=9)
+        Alert.objects.create(
+            device=cls.camera,
+            inference_event=cls.unknown.event,
+            alert_type=AlertType.UNKNOWN,
+            message="판정불가: 육안 재검수 필요",
+        )
+        Alert.objects.create(
+            device=cls.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            gap_started_at=cls.at(10, 6),
+        )
+
+    @staticmethod
+    def at(hour, minute, second=0, day=10):
+        return timezone.make_aware(datetime(2026, 12, day, hour, minute, second))
+
+    @classmethod
+    def make_job(
+        cls, hour, minute, decision, status=JobStatus.SUCCESS, ai_http=None, day=10
+    ):
+        scheduled_at = cls.at(hour, minute, day=day)
+        durations = {"total": ai_http + 50} if ai_http else {"total": 7000}
+        if ai_http:
+            durations["ai_http"] = ai_http
+        job = InspectionJob.objects.create(
+            session=cls.session,
+            device=cls.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=scheduled_at,
+            status=status,
+            durations_ms=durations,
+        )
+        if decision:
+            InferenceEvent.objects.create(
+                job=job,
+                ai_model=cls.model,
+                frame_ref=f"frames/2026/12/{day:02d}/{hour:02d}{minute:02d}00.jpg",
+                predicted_label="clean",
+                decision=decision,
+                rule_version="R1.0",
+                detect_count=0,
+                captured_at=scheduled_at,
+            )
+        return job
+
+    def test_today_kpi(self):
+        kpi = services.today_kpi(self.at(10, 30))
+        self.assertEqual(
+            (kpi["total"], kpi["ok"], kpi["ng"], kpi["unknown"]), (4, 2, 1, 1)
+        )
+        self.assertEqual(kpi["defect_rate"], 33.3)
+        # 최근 30분(10:00~10:30)에는 NG가 없음
+        self.assertEqual(kpi["defect_rate_30m"], 0.0)
+        self.assertEqual(kpi["unknown_rate"], 25.0)
+        self.assertEqual(kpi["failure_rate"], 20.0)
+        self.assertEqual(kpi["avg_ai_ms"], 200)
+        self.assertEqual(kpi["review_waiting"], 1)
+        self.assertTrue(kpi["gap_open"])
+        self.assertEqual(
+            kpi["hourly"],
+            [
+                {"hour": 9, "ok": 0, "ng": 1, "unknown": 0},
+                {"hour": 10, "ok": 2, "ng": 0, "unknown": 1},
+            ],
+        )
+
+    def test_empty_day_is_na(self):
+        kpi = services.today_kpi(self.at(10, 30, day=11))
+        self.assertEqual(kpi["total"], 0)
+        for key in (
+            "defect_rate",
+            "defect_rate_30m",
+            "unknown_rate",
+            "failure_rate",
+            "avg_ai_ms",
+        ):
+            self.assertIsNone(kpi[key], key)
+        self.assertEqual(kpi["hourly"], [])
+        # 재검수 대기는 날짜와 상관없이 지금 남은 수
+        self.assertEqual(kpi["review_waiting"], 1)
+
+    def test_review_clears_waiting(self):
+        ManualReview.objects.create(
+            inference_event=self.unknown.event,
+            reviewer=self.worker,
+            review_decision=ReviewDecision.OK,
+        )
+        self.assertEqual(services.today_kpi(self.at(10, 30))["review_waiting"], 0)
+
+    def test_line_flowing(self):
+        self.assertTrue(services.build_live_state(self.at(10, 30))["line_flowing"])
+        self.assertFalse(services.build_live_state(self.at(10, 31))["line_flowing"])
+
+    def test_live_api(self):
+        self.client.force_authenticate(self.worker)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data
+        self.assertEqual(data["session"]["id"], self.session.id)
+        self.assertEqual(
+            [c["device_code"] for c in data["cameras"]], ["CAM-01", "MON-01"]
+        )
+        self.assertEqual(data["model_key"], "yolo-kimchi-v1.0")
+        self.assertEqual(data["rule_version"], "R1.0")
+        # 최신순, 검사 실패 줄 포함, 어제 결과도 최근 목록에는 들어감
+        self.assertEqual(len(data["recent"]), 6)
+        self.assertEqual(data["recent"][0]["status"], JobStatus.FAILED)
+        self.assertEqual(
+            [a["alert_type"] for a in data["open_alerts"]],
+            [AlertType.INSPECTION_GAP, AlertType.UNKNOWN],
+        )
+        self.assertIn("defect_rate", data["kpi"])
+
+    def test_no_session_and_no_model(self):
+        InspectionSession.objects.filter(id=self.session.id).update(
+            status=SessionStatus.STOPPED, ended_by=self.worker, ended_at=self.at(17, 20)
+        )
+        AIModel.objects.filter(id=self.model.id).update(is_active=False)
+        self.client.force_authenticate(self.worker)
+        data = self.client.get(self.url).data
+        self.assertIsNone(data["session"])
+        self.assertIsNone(data["model_key"])
+
+    def test_recent_limited_to_20(self):
+        for minute in range(20):
+            self.make_job(11, minute, Decision.OK, ai_http=100)
+        self.client.force_authenticate(self.worker)
+        data = self.client.get(self.url).data
+        self.assertEqual(len(data["recent"]), 20)
+        self.assertEqual(data["recent"][0]["scheduled_at"][11:16], "11:19")
+
+    def test_anonymous_unauthorized(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
