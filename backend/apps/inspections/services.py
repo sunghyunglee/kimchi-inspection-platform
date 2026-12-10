@@ -12,6 +12,8 @@ from apps.common.realtime import broadcast
 from apps.devices.models import Device, DeviceRole
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import F, OuterRef, Prefetch, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import status
@@ -19,6 +21,7 @@ from rest_framework.exceptions import APIException
 
 from .models import (
     Decision,
+    DecisionCorrection,
     DetectionResult,
     InferenceEvent,
     InspectionJob,
@@ -470,3 +473,64 @@ def broadcast_alert_opened(alert):
             "created_at": alert.created_at,
         },
     )
+
+
+def inspection_history():
+    """
+    검사 이력 (SCR-03-1): 결과가 있는 요청(SUCCESS)과 검사 실패(FAILED)를 최근 순으로 섞음
+    최종 판정(BR-23) = 가장 최근 정정 → 재검수 → AI 판정. 저장하지 않고 조회할 때 계산
+    """
+    latest_correction = (
+        DecisionCorrection.objects.filter(inference_event=OuterRef("event__id"))
+        .order_by("-corrected_at", "-id")
+        .values("after_decision")[:1]
+    )
+    return (
+        InspectionJob.objects.filter(status__in=[JobStatus.SUCCESS, JobStatus.FAILED])
+        .select_related("device", "event__ai_model", "event__review__reviewer")
+        .annotate(
+            final_decision=Coalesce(
+                Subquery(latest_correction),
+                F("event__review__review_decision"),
+                F("event__decision"),
+            )
+        )
+        .order_by("-scheduled_at", "-id")
+    )
+
+
+def inspection_detail_history():
+    """
+    검사 이력 상세: 이물 목록과 정정 이력(오래된 순)까지 함께 읽음
+    """
+    return inspection_history().prefetch_related(
+        Prefetch(
+            "event__detections",
+            queryset=DetectionResult.objects.order_by("id"),
+        ),
+        Prefetch(
+            "event__corrections",
+            queryset=DecisionCorrection.objects.select_related("corrected_by").order_by(
+                "corrected_at", "id"
+            ),
+        ),
+    )
+
+
+def filter_inspection_history(queryset, filters):
+    """
+    기간(from·to, 촬영 날짜 BR-13), AI 판정(검사 실패 FAILED 포함), 최종 판정으로 거름
+    회차시각은 촬영 시각을 분 단위로 내린 값이라 날짜가 같고, 검사 실패 줄에도 있어 이 칸으로 거름
+    """
+    if filters.get("from"):
+        queryset = queryset.filter(scheduled_at__date__gte=filters["from"])
+    if filters.get("to"):
+        queryset = queryset.filter(scheduled_at__date__lte=filters["to"])
+    decision = filters.get("decision")
+    if decision == JobStatus.FAILED:
+        queryset = queryset.filter(status=JobStatus.FAILED)
+    elif decision:
+        queryset = queryset.filter(event__decision=decision)
+    if filters.get("final"):
+        queryset = queryset.filter(final_decision=filters["final"])
+    return queryset

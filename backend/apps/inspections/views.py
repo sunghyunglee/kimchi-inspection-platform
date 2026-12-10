@@ -1,10 +1,17 @@
 from django.views.generic import TemplateView
-from rest_framework import permissions, status, viewsets
+from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
 from . import services
-from .serializers import InspectionSessionSerializer, SessionStopSerializer
+from .serializers import (
+    InspectionDetailSerializer,
+    InspectionHistoryQuerySerializer,
+    InspectionHistorySerializer,
+    InspectionSessionSerializer,
+    SessionStopSerializer,
+)
 
 
 class InspectionPageView(TemplateView):
@@ -57,3 +64,35 @@ class SessionViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         session = services.stop_session(request.user, **serializer.validated_data)
         return Response(InspectionSessionSerializer(session).data)
+
+
+class HistoryPagination(PageNumberPagination):
+    # 검사 이력은 한 페이지 50행 (SCR-03-1-E04)
+    page_size = 50
+
+
+class InspectionViewSet(
+    mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
+):
+    """
+    검사 이력 API (SCR-03-1·03-3, SCR-04, 로그인 사용자)
+    - GET /api/v1/inspections/?from=&to=&decision=&final=&page= : 목록, 검사 실패 줄 포함
+    - GET /api/v1/inspections/{id}/ : 상세 (id = 검사 요청 id)
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    pagination_class = HistoryPagination
+
+    def get_queryset(self):
+        if self.action == "retrieve":
+            return services.inspection_detail_history()
+        query = InspectionHistoryQuerySerializer(data=self.request.query_params)
+        query.is_valid(raise_exception=True)
+        return services.filter_inspection_history(
+            services.inspection_history(), query.validated_data
+        )
+
+    def get_serializer_class(self):
+        if self.action == "retrieve":
+            return InspectionDetailSerializer
+        return InspectionHistorySerializer

@@ -808,3 +808,189 @@ class RefineInferenceTest(TestCase):
         raw_log = RawInferenceLog.objects.get(job=self.job)
         self.assertIsNone(services.refine_inference(self.job, raw_log))
         self.assertEqual(InferenceEvent.objects.get(), first)
+
+
+class InspectionHistoryAPITest(APITestCase):
+    """
+    검사 이력 API (SCR-03-1·03-3, SCR-04 재검수 대기)
+    """
+
+    list_url = reverse("inspection-list")
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.model = AIModel.objects.create(
+            model_key="yolo-kimchi-v1.0",
+            model_name="YOLO 이물 검출",
+            model_version="v1.0",
+            weight_path="weights/best.pt",
+        )
+        cls.session = InspectionSession.objects.create(started_by=cls.worker)
+        cls.ok = cls.make_job(10, 14, decision=Decision.OK)
+        # 10:15 UNKNOWN → 재검수 OK → 관리자 정정 NG (TC-02, TC-03)
+        cls.corrected = cls.make_job(10, 15, decision=Decision.UNKNOWN)
+        event = cls.corrected.event
+        DetectionResult.objects.create(
+            inference_event=event,
+            class_id=1,
+            class_name="plastic_stone_metal",
+            box_confidence=0.41,
+            bbox=[120, 40, 210, 130],
+        )
+        ManualReview.objects.create(
+            inference_event=event,
+            reviewer=cls.worker,
+            review_decision=ReviewDecision.OK,
+        )
+        DecisionCorrection.objects.create(
+            inference_event=event,
+            corrected_by=cls.admin,
+            before_decision=ReviewDecision.OK,
+            after_decision=ReviewDecision.NG,
+            correction_reason="사진 우측 하단 비닐 확인",
+        )
+        cls.ng = cls.make_job(10, 16, decision=Decision.NG)
+        cls.waiting = cls.make_job(10, 17, decision=Decision.UNKNOWN)
+        cls.failed = cls.make_job(
+            11, 10, status=JobStatus.FAILED, error_message="FastAPI timeout x4"
+        )
+        cls.yesterday = cls.make_job(10, 14, day=9, decision=Decision.OK)
+        cls.make_job(11, 11, status=JobStatus.RUNNING)
+
+    @classmethod
+    def make_job(
+        cls, hour, minute, day=10, status=JobStatus.SUCCESS, decision=None, **extra
+    ):
+        scheduled_at = timezone.make_aware(datetime(2026, 12, day, hour, minute))
+        job = InspectionJob.objects.create(
+            session=cls.session,
+            device=cls.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=scheduled_at,
+            status=status,
+            **extra,
+        )
+        if decision:
+            InferenceEvent.objects.create(
+                job=job,
+                ai_model=cls.model,
+                frame_ref=f"frames/2026/12/{day:02d}/{hour:02d}{minute:02d}00.jpg",
+                predicted_label="foreign_object",
+                max_confidence=0.41,
+                decision=decision,
+                rule_version="R1.0",
+                detect_count=0,
+                captured_at=scheduled_at,
+            )
+        return job
+
+    def get_list(self, **params):
+        self.client.force_authenticate(self.worker)
+        return self.client.get(self.list_url, params)
+
+    def ids(self, response):
+        return [row["id"] for row in response.data["results"]]
+
+    def test_login_required(self):
+        response = self.client.get(self.list_url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_list_mixes_failed_rows_newest_first(self):
+        response = self.get_list()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self.ids(response),
+            [
+                self.failed.id,
+                self.waiting.id,
+                self.ng.id,
+                self.corrected.id,
+                self.ok.id,
+                self.yesterday.id,
+            ],
+        )
+        failed = response.data["results"][0]
+        self.assertEqual(failed["status"], JobStatus.FAILED)
+        self.assertIsNone(failed["decision"])
+        self.assertIsNone(failed["final_decision"])
+        self.assertEqual(failed["error_message"], "FastAPI timeout x4")
+        ok = response.data["results"][4]
+        self.assertEqual(ok["device_code"], "CAM-01")
+        self.assertEqual(ok["model_version"], "v1.0")
+
+    def test_final_decision_correction_then_review_then_ai(self):
+        # BR-23
+        rows = {row["id"]: row for row in self.get_list().data["results"]}
+        self.assertEqual(rows[self.corrected.id]["decision"], Decision.UNKNOWN)
+        self.assertEqual(rows[self.corrected.id]["final_decision"], Decision.NG)
+        self.assertEqual(rows[self.waiting.id]["final_decision"], Decision.UNKNOWN)
+        self.assertEqual(rows[self.ok.id]["final_decision"], Decision.OK)
+
+    def test_filter_period(self):
+        response = self.get_list(**{"from": "2026-12-09", "to": "2026-12-09"})
+        self.assertEqual(self.ids(response), [self.yesterday.id])
+
+    def test_filter_failed(self):
+        response = self.get_list(decision="FAILED")
+        self.assertEqual(self.ids(response), [self.failed.id])
+
+    def test_filter_review_waiting(self):
+        # SCR-04 재검수 대기 = AI 판정 UNKNOWN이고 재검수·정정이 없음
+        response = self.get_list(decision="UNKNOWN", final="UNKNOWN")
+        self.assertEqual(self.ids(response), [self.waiting.id])
+
+    def test_bad_filter_rejected(self):
+        response = self.get_list(**{"from": "2026-12-10", "to": "2026-12-09"})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        response = self.get_list(decision="BAD")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_page_has_50_rows(self):
+        for minute in range(50):
+            self.make_job(13, minute, status=JobStatus.FAILED)
+        response = self.get_list()
+        self.assertEqual(response.data["count"], 56)
+        self.assertEqual(len(response.data["results"]), 50)
+        self.assertIsNotNone(response.data["next"])
+
+    def test_detail_has_detections_review_corrections(self):
+        self.client.force_authenticate(self.worker)
+        url = reverse("inspection-detail", args=[self.corrected.id])
+        data = self.client.get(url).data
+        self.assertEqual(data["final_decision"], Decision.NG)
+        self.assertEqual(data["frame_ref"], "frames/2026/12/10/101500.jpg")
+        self.assertEqual(data["detections"][0]["class_name"], "plastic_stone_metal")
+        self.assertEqual(data["review"]["review_decision"], ReviewDecision.OK)
+        self.assertEqual(data["review"]["reviewer_name"], "김작업")
+        self.assertEqual(len(data["corrections"]), 1)
+        self.assertEqual(data["corrections"][0]["corrected_by_name"], "박관리")
+        self.assertEqual(
+            data["corrections"][0]["correction_reason"], "사진 우측 하단 비닐 확인"
+        )
+
+    def test_detail_failed_row(self):
+        # SCR-03-3-E03: 검사 실패 상세는 요청 정보만
+        self.client.force_authenticate(self.worker)
+        url = reverse("inspection-detail", args=[self.failed.id])
+        data = self.client.get(url).data
+        self.assertEqual(data["error_message"], "FastAPI timeout x4")
+        self.assertEqual(data["retry_count"], 0)
+        self.assertIsNone(data["review"])
+        self.assertIsNone(data["detections"])
