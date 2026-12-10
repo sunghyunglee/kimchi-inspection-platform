@@ -1,6 +1,14 @@
 from rest_framework import serializers
 
-from .models import InspectionSession
+from .models import (
+    Decision,
+    DecisionCorrection,
+    DetectionResult,
+    InspectionJob,
+    InspectionSession,
+    JobStatus,
+    ManualReview,
+)
 
 
 class InspectionSessionSerializer(serializers.ModelSerializer):
@@ -39,3 +47,153 @@ class SessionStopSerializer(serializers.Serializer):
     """
 
     end_note = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class InspectionHistoryQuerySerializer(serializers.Serializer):
+    """
+    검사 이력 필터 (SCR-03-1-E02): ?from=&to=&decision=&final=
+    decision=FAILED는 검사 실패 줄, decision=UNKNOWN&final=UNKNOWN은 재검수 대기
+    """
+
+    to = serializers.DateField(required=False)
+    decision = serializers.ChoiceField(
+        choices=[*Decision.values, JobStatus.FAILED], required=False
+    )
+    final = serializers.ChoiceField(choices=Decision.values, required=False)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        # from은 파이썬 예약어라 클래스 안에 바로 쓸 수 없어 여기서 추가
+        fields["from"] = serializers.DateField(required=False)
+        return fields
+
+    def validate(self, attrs):
+        if attrs.get("from") and attrs.get("to") and attrs["from"] > attrs["to"]:
+            raise serializers.ValidationError("시작일이 종료일보다 늦습니다.")
+        return attrs
+
+
+class InspectionHistorySerializer(serializers.ModelSerializer):
+    """
+    검사 이력 목록 한 줄 (SCR-03-1-E03)
+    id = 검사 요청 id. 검사 실패(FAILED) 줄은 결과 칸이 비어 있음 (SCR-03-3-E01)
+    """
+
+    device_code = serializers.CharField(source="device.device_code", read_only=True)
+    event_id = serializers.IntegerField(source="event.id", default=None, read_only=True)
+    captured_at = serializers.DateTimeField(
+        source="event.captured_at", default=None, read_only=True
+    )
+    decision = serializers.CharField(
+        source="event.decision", default=None, read_only=True
+    )
+    final_decision = serializers.CharField(read_only=True)
+    max_confidence = serializers.FloatField(
+        source="event.max_confidence", default=None, read_only=True
+    )
+    detect_count = serializers.IntegerField(
+        source="event.detect_count", default=None, read_only=True
+    )
+    model_version = serializers.CharField(
+        source="event.ai_model.model_version", default=None, read_only=True
+    )
+
+    class Meta:
+        model = InspectionJob
+        fields = [
+            "id",
+            "status",
+            "scheduled_at",
+            "device_code",
+            "event_id",
+            "captured_at",
+            "decision",
+            "final_decision",
+            "max_confidence",
+            "detect_count",
+            "model_version",
+            "error_message",
+        ]
+        read_only_fields = fields
+
+
+class DetectionResultSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DetectionResult
+        fields = ["id", "class_id", "class_name", "box_confidence", "bbox"]
+        read_only_fields = fields
+
+
+class ManualReviewSerializer(serializers.ModelSerializer):
+    reviewer_name = serializers.CharField(source="reviewer.full_name", read_only=True)
+
+    class Meta:
+        model = ManualReview
+        fields = [
+            "id",
+            "review_decision",
+            "note",
+            "reviewer",
+            "reviewer_name",
+            "reviewed_at",
+        ]
+        read_only_fields = fields
+
+
+class DecisionCorrectionSerializer(serializers.ModelSerializer):
+    corrected_by_name = serializers.CharField(
+        source="corrected_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = DecisionCorrection
+        fields = [
+            "id",
+            "before_decision",
+            "after_decision",
+            "correction_reason",
+            "corrected_by",
+            "corrected_by_name",
+            "corrected_at",
+        ]
+        read_only_fields = fields
+
+
+class InspectionDetailSerializer(InspectionHistorySerializer):
+    """
+    검사 이력 상세 (SCR-03-1-E05~E09, 검사 실패 줄은 SCR-03-3-E03)
+    """
+
+    frame_ref = serializers.CharField(
+        source="event.frame_ref", default=None, read_only=True
+    )
+    predicted_label = serializers.CharField(
+        source="event.predicted_label", default=None, read_only=True
+    )
+    reasons = serializers.JSONField(
+        source="event.reasons", default=None, read_only=True
+    )
+    rule_version = serializers.CharField(
+        source="event.rule_version", default=None, read_only=True
+    )
+    detections = DetectionResultSerializer(
+        source="event.detections", many=True, read_only=True
+    )
+    review = ManualReviewSerializer(source="event.review", read_only=True)
+    corrections = DecisionCorrectionSerializer(
+        source="event.corrections", many=True, read_only=True
+    )
+
+    class Meta(InspectionHistorySerializer.Meta):
+        fields = InspectionHistorySerializer.Meta.fields + [
+            "frame_ref",
+            "predicted_label",
+            "reasons",
+            "rule_version",
+            "detections",
+            "review",
+            "corrections",
+            "retry_count",
+            "finished_at",
+        ]
+        read_only_fields = fields
