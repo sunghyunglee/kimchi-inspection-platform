@@ -1,8 +1,12 @@
 import logging
+import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
+from apps.ai_gateway.models import RawInferenceLog
+from apps.ai_gateway.services import call_predict
 from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.common.realtime import broadcast
 from apps.devices.models import Device, DeviceRole
@@ -12,7 +16,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
-from .models import InspectionJob, InspectionSession, SessionStatus
+from .models import InspectionJob, InspectionSession, JobStatus, SessionStatus
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +186,92 @@ def create_inspection_job(now=None):
     )
 
 
+def run_inference(job_id, frame_ref, captured_at):
+    """
+    PL-02 AI 호출 · 원천 저장 (트랜잭션 밖에서 호출)
+    시도마다 원천 1줄을 바로 커밋하고, 4번 모두 실패하면 요청을 FAILED로 닫음
+    HTTP 200을 받으면 그 원천을 돌려줌 (정제 PL-03은 다음 단계에서 이어 붙임)
+    """
+    # 같은 작업이 두 번 전달돼도 한 번만 실행 (조건부 UPDATE)
+    started = InspectionJob.objects.filter(id=job_id, status=JobStatus.PENDING).update(
+        status=JobStatus.RUNNING, updated_at=timezone.now()
+    )
+    if not started:
+        return None
+    job = InspectionJob.objects.select_related("device").get(id=job_id)
+
+    frame_path = settings.MEDIA_ROOT / frame_ref
+    if not frame_path.is_file():
+        fail_job(job, "frame not found")
+        return None
+
+    form_fields = {
+        "request_key": str(job.request_key),
+        "device_code": job.device.device_code,
+        "frame_ref": frame_ref,
+        "captured_at": captured_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    errors = []
+    max_attempts = settings.AI_MAX_RETRY + 1
+    for attempt_no in range(1, max_attempts + 1):
+        requested_at = timezone.now()
+        result = call_predict(frame_path, form_fields)
+        received_at = timezone.now()
+        try:
+            with transaction.atomic():
+                raw_log = RawInferenceLog.objects.create(
+                    job=job,
+                    attempt_no=attempt_no,
+                    request_payload=form_fields,
+                    response_payload=result.response_payload,
+                    http_status=result.http_status,
+                    requested_at=requested_at,
+                    received_at=received_at,
+                )
+                job.retry_count = attempt_no - 1
+                job.save(update_fields=["retry_count", "updated_at"])
+        except IntegrityError:
+            # CK-08: 이미 기록된 시도
+            return None
+        if result.http_status == 200:
+            return raw_log
+        errors.append(result.error)
+        if attempt_no < max_attempts:
+            time.sleep(settings.AI_RETRY_BACKOFF_SEC[attempt_no - 1])
+
+    # 예: FastAPI timeout x4 / FastAPI timeout x3, HTTP 500 x1
+    summary = ", ".join(f"{error} x{count}" for error, count in Counter(errors).items())
+    fail_job(job, f"FastAPI {summary}")
+    return None
+
+
+def fail_job(job, error_message):
+    """
+    요청 실패: FAILED, 오류 메시지, 완료 시각, 생성부터 완료까지 걸린 시간
+    FAILED는 불량(NG)이 아니며 재검수 대기에도 들어가지 않음
+    """
+    finished_at = timezone.now()
+    with transaction.atomic():
+        job.status = JobStatus.FAILED
+        job.error_message = error_message
+        job.finished_at = finished_at
+        job.durations_ms = {"total": ms_between(job.created_at, finished_at)}
+        job.save(
+            update_fields=[
+                "status",
+                "error_message",
+                "finished_at",
+                "durations_ms",
+                "updated_at",
+            ]
+        )
+        transaction.on_commit(lambda: broadcast_job_failed(job))
+
+
+def ms_between(start, end):
+    return round((end - start).total_seconds() * 1000)
+
+
 def broadcast_device_status(device):
     broadcast(
         "device.status",
@@ -205,5 +295,17 @@ def broadcast_alert_resolved(alert):
             "resolve_note": alert.resolve_note,
             "gap_ended_at": alert.gap_ended_at,
             "resolved_at": alert.resolved_at,
+        },
+    )
+
+
+def broadcast_job_failed(job):
+    broadcast(
+        "job.failed",
+        {
+            "id": job.id,
+            "scheduled_at": job.scheduled_at,
+            "error_message": job.error_message,
+            "finished_at": job.finished_at,
         },
     )
