@@ -121,9 +121,26 @@ class JobRequest:
     skip_reason: str = ""
 
 
-def find_latest_frame(after, now):
+def next_round_start(session):
     """
-    오늘 폴더(frames/YYYY/MM/DD/HHMMSS.jpg)에서 after 이후에 찍힌 가장 최근 사진 1장
+    사진을 고르는 기준 시각 = 이 세션 마지막 요청 회차 + 검사 주기 (첫 요청이면 세션 시작 회차)
+    카메라 수신 시각(last_seen_at)과 비교하지 않음: 실행이 사진 저장보다 먼저 돌아도
+    회차가 빠지지 않고, 늦게 저장된 사진은 다음 실행에서 잡힘
+    """
+    last = (
+        InspectionJob.objects.filter(session=session)
+        .order_by("-scheduled_at")
+        .values_list("scheduled_at", flat=True)
+        .first()
+    )
+    if last is None:
+        return session.started_at.replace(second=0, microsecond=0)
+    return last + timedelta(seconds=session.interval_sec)
+
+
+def find_latest_frame(since, now):
+    """
+    오늘 폴더(frames/YYYY/MM/DD/HHMMSS.jpg)에서 since부터 now까지 찍힌 가장 최근 사진 1장
     파일 이름의 시각 = 촬영 시각(한국 시간). 밀린 사진은 버리고 최신 1장만 씀
     """
     today = timezone.localtime(now).strftime("%Y/%m/%d")
@@ -134,7 +151,7 @@ def find_latest_frame(after, now):
         except ValueError:
             continue
         captured_at = timezone.make_aware(naive)
-        if captured_at > now or (after and captured_at <= after):
+        if captured_at < since or captured_at > now:
             continue
         if latest is None or captured_at > latest[1]:
             latest = (path, captured_at)
@@ -150,8 +167,9 @@ def make_request_key(session_id, scheduled_at):
 
 def create_inspection_job(now=None):
     """
-    PL-01 요청 생성: 가동 중 세션 + 사용 중 검사 카메라 + 새 사진이 있을 때만
+    PL-01 요청 생성: 가동 중 세션 + 사용 중 검사 카메라 + 새 회차 사진이 있을 때만
     카메라 최종 수신 시각 갱신, 검사 공백 경보 해소, 요청 INSERT를 한 트랜잭션으로
+    last_seen_at은 수신 시각(화면·경보용)으로만 쓰고 사진 고르는 기준으로는 쓰지 않음
     """
     now = now or timezone.now()
     session = get_running_session()
@@ -163,7 +181,7 @@ def create_inspection_job(now=None):
     if camera is None:
         logger.warning("사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)")
         return JobRequest(skip_reason="사용 중인 검사 카메라가 없습니다.")
-    frame = find_latest_frame(after=camera.last_seen_at, now=now)
+    frame = find_latest_frame(since=next_round_start(session), now=now)
     if frame is None:
         # BR-15: 라인 정지·검사 공백 구간은 요청도 실패도 만들지 않음
         return JobRequest(skip_reason="새 사진이 없습니다.")

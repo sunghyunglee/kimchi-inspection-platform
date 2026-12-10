@@ -416,7 +416,9 @@ class CreateInspectionJobTest(TestCase):
         self.day_dir = media / "frames" / "2026" / "12" / "10"
         self.day_dir.mkdir(parents=True)
         self.now = timezone.make_aware(datetime(2026, 12, 10, 10, 16, 5))
-        self.session = InspectionSession.objects.create(started_by=self.worker)
+        self.session = InspectionSession.objects.create(
+            started_by=self.worker, started_at=self.at(8, 0)
+        )
 
     def put_frame(self, hhmmss):
         (self.day_dir / f"{hhmmss}.jpg").write_bytes(b"jpg")
@@ -466,9 +468,23 @@ class CreateInspectionJobTest(TestCase):
         self.camera.refresh_from_db()
         self.assertEqual(self.camera.last_seen_at, self.now)
 
-    def test_frame_before_last_seen_ignored(self):
-        Device.objects.filter(pk=self.camera.pk).update(last_seen_at=self.at(10, 15, 2))
+    def test_frame_of_done_round_ignored(self):
+        # 이미 요청을 만든 10:15 회차 사진은 다시 고르지 않음
         self.put_frame("101500")
+        services.create_inspection_job(now=self.at(10, 15, 3))
+        result = services.create_inspection_job(now=self.now)
+        self.assertIsNone(result.job)
+        self.assertEqual(result.skip_reason, "새 사진이 없습니다.")
+        self.put_frame("101600")
+        result = services.create_inspection_job(now=self.now)
+        self.assertEqual(result.job.scheduled_at, self.at(10, 16))
+
+    def test_frame_before_session_start_ignored(self):
+        # BR-18: 첫 요청은 세션 시작 회차 사진부터
+        InspectionSession.objects.filter(pk=self.session.pk).update(
+            started_at=self.at(10, 16, 2)
+        )
+        self.put_frame("101530")
         result = services.create_inspection_job(now=self.now)
         self.assertIsNone(result.job)
         self.put_frame("101600")
@@ -476,16 +492,17 @@ class CreateInspectionJobTest(TestCase):
         self.assertEqual(result.job.scheduled_at, self.at(10, 16))
 
     def test_same_round_twice_rejected(self):
-        # TC-05 ①: 같은 회차 요청 생성이 두 번 실행돼도 요청 1건
+        # TC-05 ①: 같은 회차 요청 생성이 동시에 두 번 돌아도 요청 1건
         self.put_frame("101600")
         services.create_inspection_job(now=self.now)
-        Device.objects.filter(pk=self.camera.pk).update(last_seen_at=None)
-        result = services.create_inspection_job(now=self.now)
+        # 두 번째 실행이 첫 실행의 커밋 전에 기준 시각을 읽은 경우
+        with mock.patch.object(
+            services, "next_round_start", return_value=self.at(10, 16)
+        ):
+            result = services.create_inspection_job(now=self.now)
         self.assertIsNone(result.job)
         self.assertEqual(result.skip_reason, "같은 회차 요청이 이미 있습니다.")
         self.assertEqual(InspectionJob.objects.count(), 1)
-        self.camera.refresh_from_db()
-        self.assertIsNone(self.camera.last_seen_at)
 
     def test_open_gap_alert_resolved(self):
         # BR-07: 13:15 커넥터 재연결처럼 사진이 다시 들어오면 검사 공백 경보 해소
@@ -504,6 +521,44 @@ class CreateInspectionJobTest(TestCase):
         self.assertEqual(gap.resolved_at, self.now)
         self.assertIsNone(gap.resolved_by)
         self.assertEqual(len(callbacks), 2)
+
+    def run_minutes(self, photo_delay, run_delay):
+        """
+        10:00~10:09 사진 10장과 10:00~10:10 매 분 실행을 시각 순서대로 흘림
+        photo_delay·run_delay = 정각에서 사진 저장·실행까지 걸린 초
+        """
+        events = []
+        for minute in range(11):
+            at = self.at(10, minute)
+            if minute < 10:
+                events.append((at + timedelta(seconds=photo_delay), "photo", at))
+            events.append((at + timedelta(seconds=run_delay), "run", at))
+        for when, kind, at in sorted(events, key=lambda e: (e[0], e[1])):
+            if kind == "photo":
+                self.put_frame(f"{at:%H%M%S}")
+            else:
+                services.create_inspection_job(now=when)
+        return [
+            f"{timezone.localtime(t):%H:%M}"
+            for t in InspectionJob.objects.order_by("scheduled_at").values_list(
+                "scheduled_at", flat=True
+            )
+        ]
+
+    def assert_no_missing_round(self, rounds):
+        self.assertEqual(rounds, [f"10:{m:02d}" for m in range(10)])
+
+    def test_photo_before_run(self):
+        # (가) 사진 정각, 실행 +0.5초
+        self.assert_no_missing_round(self.run_minutes(photo_delay=0, run_delay=0.5))
+
+    def test_run_before_photo(self):
+        # (나) 실행 +0.05초, 사진 +0.2초: 사진은 다음 실행에서 잡힘
+        self.assert_no_missing_round(self.run_minutes(photo_delay=0.2, run_delay=0.05))
+
+    def test_photo_saved_late(self):
+        # (다) 실행 +0.5초, 사진 +2초
+        self.assert_no_missing_round(self.run_minutes(photo_delay=2, run_delay=0.5))
 
     def test_command_without_frame(self):
         out = StringIO()
