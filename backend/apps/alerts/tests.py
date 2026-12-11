@@ -171,8 +171,11 @@ class CheckAlertsTest(TestCase):
         self.session = InspectionSession.objects.create(
             started_by=self.worker, started_at=self.at(8, 0)
         )
-        # 11:59 마지막 사진, 13:00 다시 흐르기 시작
-        self.set_inspection(last_seen_at=self.at(11, 59))
+        # 11:59 회차가 마지막 요청, 13:00 다시 흐르기 시작
+        self.make_job(
+            JobStatus.SUCCESS, created_at=self.at(11, 59, 5), minute=59, hour=11
+        )
+        self.set_inspection(last_seen_at=self.at(11, 59, 5))
         self.set_monitor(
             last_motion_at=self.at(13, 4, 30), motion_started_at=self.at(13, 0)
         )
@@ -196,6 +199,21 @@ class CheckAlertsTest(TestCase):
         self.assertEqual(alert.gap_started_at, self.at(13, 0))
         self.assertEqual(alert.message, "검사 공백: 검사 카메라를 확인하세요")
         self.assertEqual(broadcast.call_args.args[0], "alert.opened")
+
+    def test_gap_counts_from_next_round(self, broadcast):
+        # 12:30 회차 사진을 12:30:40에 처리(수신)하고 카메라가 멈춤
+        # 공백 기준 = 12:30 + 1분 = 12:31 (수신 시각 12:30:40 + 1분이 아님) → 12:36에 경보
+        self.make_job(
+            JobStatus.SUCCESS, created_at=self.at(12, 30, 40), minute=30, hour=12
+        )
+        self.set_inspection(last_seen_at=self.at(12, 30, 40))
+        self.set_monitor(
+            last_motion_at=self.at(12, 35, 50), motion_started_at=self.at(12, 0)
+        )
+        result = services.check_alerts(now=self.at(12, 36))
+        alert = result.opened[0]
+        self.assertEqual(alert.alert_type, AlertType.INSPECTION_GAP)
+        self.assertEqual(alert.gap_started_at, self.at(12, 31))
 
     def test_no_gap_before_five_minutes(self, broadcast):
         result = services.check_alerts(now=self.at(13, 4, 59))
@@ -278,14 +296,14 @@ class CheckAlertsTest(TestCase):
         )
         self.assertIn("실패 처리: stale job (worker lost)", out.getvalue())
 
-    def make_job(self, status, created_at, minute=0):
+    def make_job(self, status, created_at, minute=0, hour=12):
         job = InspectionJob.objects.create(
             session=self.session,
             device=self.inspection,
             request_key=uuid.uuid4(),
-            scheduled_at=self.at(12, minute),
-            frame_ref=f"frames/2026/12/10/12{minute:02d}00.jpg",
-            captured_at=self.at(12, minute),
+            scheduled_at=self.at(hour, minute),
+            frame_ref=f"frames/2026/12/10/{hour:02d}{minute:02d}00.jpg",
+            captured_at=self.at(hour, minute),
             status=status,
             started_at=None if status == JobStatus.PENDING else created_at,
         )

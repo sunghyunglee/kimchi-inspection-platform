@@ -8,6 +8,7 @@ from apps.inspections.services import (
     broadcast_alert_resolved,
     fail_job,
     get_running_session,
+    next_round_start,
 )
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -64,19 +65,16 @@ def active_camera(role):
 def check_inspection_gap(session, inspection, monitor, now):
     """
     검사 공백 (BR-06): 배추가 흐르는데 공백 기준 시각부터 5분 넘게 검사 카메라 사진이 없음
-    공백 기준 시각 = max(흐름 시작, 마지막 사진 + 검사 주기, 세션 시작)
+    공백 기준 시각 = max(흐름 시작, 그 세션 마지막 요청 회차 + 검사 주기, 세션 시작)
+    카메라 수신 시각(last_seen_at)은 쓰지 않음: 사진 고르는 기준(next_round_start)과 같게
     """
     window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
     if monitor.last_motion_at is None or monitor.last_motion_at < now - window:
         # 흐르는 중이 아니면 라인 정지 (점심)
         return None
-    candidates = [session.started_at]
+    candidates = [session.started_at, next_round_start(session)]
     if monitor.motion_started_at:
         candidates.append(monitor.motion_started_at)
-    if inspection.last_seen_at:
-        candidates.append(
-            inspection.last_seen_at + timedelta(seconds=session.interval_sec)
-        )
     gap_started_at = max(candidates)
     if now - gap_started_at < timedelta(minutes=settings.GAP_THRESHOLD_MIN):
         return None
