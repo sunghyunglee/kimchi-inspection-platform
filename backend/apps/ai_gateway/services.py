@@ -4,11 +4,10 @@ from dataclasses import dataclass
 import requests
 from django.conf import settings
 
-# 09 문서 3장 응답 형식의 고정 응답 (FastAPI 연결 전까지 사용)
+# 응답 약속(12 문서 10.1)대로 AI 서버가 만드는 필드만 담은 고정 응답 (FastAPI 연결 전까지 사용)
+# max_confidence·predicted_label은 백엔드가 계산하므로 넣지 않음
 MOCK_RESPONSE = {
     "model_key": "mock",
-    "predicted_label": "clean",
-    "max_confidence": None,
     "detections": [],
     "frame_quality": "ok",
     "elapsed_ms": 0,
