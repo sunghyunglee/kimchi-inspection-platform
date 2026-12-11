@@ -72,22 +72,25 @@ def get_running_session():
 
 def start_session(user):
     """
-    U-01 검사 시작: RUNNING 세션 INSERT (검사 주기 60초 기본값)
+    U-01 검사 시작: RUNNING 세션 INSERT (검사 주기 60초 기본값), 커밋 후 session.changed
     """
     running = get_running_session()
     if running:
         raise SessionAlreadyRunning(running)
     try:
         with transaction.atomic():
-            return InspectionSession.objects.create(started_by=user)
+            session = InspectionSession.objects.create(started_by=user)
+            transaction.on_commit(lambda: broadcast_session_changed(session))
     except IntegrityError:
         # [검사 시작] 연타로 두 요청이 동시에 들어와 CK-06에 걸린 경우 (TC-05)
         raise SessionAlreadyRunning(get_running_session())
+    return session
 
 
 def stop_session(user, end_note=""):
     """
     U-02 검사 종료·종료 보고: 상태·종료자·종료 시각·특이사항을 한 번에 저장 (BR-24)
+    커밋 후 session.changed
     """
     with transaction.atomic():
         session = (
@@ -104,6 +107,7 @@ def stop_session(user, end_note=""):
         session.save(
             update_fields=["status", "ended_by", "ended_at", "end_note", "updated_at"]
         )
+        transaction.on_commit(lambda: broadcast_session_changed(session))
     return session
 
 
@@ -552,6 +556,19 @@ def broadcast_alert_opened(alert):
             "message": alert.message,
             "gap_started_at": alert.gap_started_at,
             "created_at": alert.created_at,
+        },
+    )
+
+
+def broadcast_session_changed(session):
+    # 작업자·관리자 화면의 가동 상태 표시 (12 문서 10.2)
+    broadcast(
+        "session.changed",
+        {
+            "id": session.id,
+            "status": session.status,
+            "started_at": session.started_at,
+            "ended_at": session.ended_at,
         },
     )
 

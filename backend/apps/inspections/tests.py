@@ -403,6 +403,40 @@ class SessionAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertNotEqual(response.data["id"], first)
 
+    @mock.patch("apps.inspections.services.broadcast")
+    def test_start_and_stop_send_session_changed(self, broadcast):
+        # PL-04: 시작·종료 커밋 후 session.changed (12 문서 10.2)
+        with self.captureOnCommitCallbacks(execute=True):
+            session_id = self.client.post(self.start_url).data["id"]
+        broadcast.assert_called_once()
+        message_type, data = broadcast.call_args.args
+        self.assertEqual(message_type, "session.changed")
+        self.assertEqual(set(data), {"id", "status", "started_at", "ended_at"})
+        self.assertEqual(data["id"], session_id)
+        self.assertEqual(data["status"], SessionStatus.RUNNING)
+        self.assertIsNone(data["ended_at"])
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(self.stop_url, {}, format="json")
+        self.assertEqual(broadcast.call_count, 2)
+        message_type, data = broadcast.call_args.args
+        self.assertEqual(message_type, "session.changed")
+        self.assertEqual(data["id"], session_id)
+        self.assertEqual(data["status"], SessionStatus.STOPPED)
+        self.assertIsNotNone(data["ended_at"])
+
+    @mock.patch("apps.inspections.services.broadcast")
+    def test_rejected_start_or_stop_sends_nothing(self, broadcast):
+        # 409로 거절되면 세션이 바뀌지 않았으니 보내지 않음
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            self.client.post(self.stop_url, {}, format="json")
+        self.assertEqual(callbacks, [])
+        InspectionSession.objects.create(started_by=self.worker)
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            response = self.client.post(self.start_url)
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(callbacks, [])
+        broadcast.assert_not_called()
+
     def test_get_not_allowed(self):
         response = self.client.get(self.start_url)
         self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
