@@ -165,7 +165,8 @@ class DecisionCorrectionSerializer(serializers.ModelSerializer):
 
 class InspectionDetailSerializer(InspectionHistorySerializer):
     """
-    검사 이력 상세 (SCR-03-1-E05~E09, 검사 실패 줄은 SCR-03-3-E03)
+    검사 이력 상세 (SCR-03-1-E05~E09, 검사 실패 줄은 SCR-03-3-E03, SCR-02-E07)
+    request_key = 검사 요청 키(BR-16), recorded_at = 결과 저장 시각 (검사 실패 줄은 null)
     """
 
     frame_ref = serializers.CharField(
@@ -180,6 +181,9 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
     rule_version = serializers.CharField(
         source="event.rule_version", default=None, read_only=True
     )
+    recorded_at = serializers.DateTimeField(
+        source="event.recorded_at", default=None, read_only=True
+    )
     detections = DetectionResultSerializer(
         source="event.detections", many=True, read_only=True
     )
@@ -190,10 +194,12 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
 
     class Meta(InspectionHistorySerializer.Meta):
         fields = InspectionHistorySerializer.Meta.fields + [
+            "request_key",
             "frame_ref",
             "predicted_label",
             "reasons",
             "rule_version",
+            "recorded_at",
             "detections",
             "review",
             "corrections",
@@ -284,8 +290,10 @@ class TodayKpiSerializer(serializers.Serializer):
 
 class LiveStateSerializer(serializers.Serializer):
     """
-    실시간 현황 응답 (SCR-02): 가동 세션, 카메라, 사용 중 모델·규칙, 최신 결과 20건, 열린 경보, 오늘 KPI
+    실시간 현황 응답 (SCR-02): 가동 세션, 카메라, 사용 중 모델·규칙, 최신 결과 20건, 열린 경보, 오늘 해소된 경보, 오늘 KPI
     가동 중 세션이 없으면 session = null, 사용 중 모델이 없으면 model_key = null
+    오늘 해소된 경보는 열린 경보와 같은 모양. 해소 방식은 resolved_by_name이 있으면 수동,
+    alert_type이 UNKNOWN이면 재검수, 나머지는 자동
     """
 
     session = InspectionSessionSerializer(allow_null=True)
@@ -295,4 +303,5 @@ class LiveStateSerializer(serializers.Serializer):
     rule_version = serializers.CharField()
     recent = InspectionHistorySerializer(many=True)
     open_alerts = AlertSerializer(many=True)
+    resolved_alerts_today = AlertSerializer(many=True)
     kpi = TodayKpiSerializer()

@@ -34,6 +34,7 @@ from .models import (
     ReviewDecision,
     SessionStatus,
 )
+from .serializers import LiveStateSerializer
 
 
 class InspectionSessionConstraintTest(TestCase):
@@ -1281,6 +1282,12 @@ class InspectionHistoryAPITest(APITestCase):
         data = self.client.get(url).data
         self.assertEqual(data["final_decision"], Decision.NG)
         self.assertEqual(data["frame_ref"], "frames/2026/12/10/101500.jpg")
+        # G8: 요청 키와 결과 저장 시각 (SCR-02-E07, SCR-03-1-E06)
+        self.assertEqual(data["request_key"], str(self.corrected.request_key))
+        self.assertEqual(
+            datetime.fromisoformat(data["recorded_at"]),
+            self.corrected.event.recorded_at,
+        )
         self.assertEqual(data["detections"][0]["class_name"], "plastic_stone_metal")
         self.assertEqual(data["review"]["review_decision"], ReviewDecision.OK)
         self.assertEqual(data["review"]["reviewer_name"], "김작업")
@@ -1297,6 +1304,8 @@ class InspectionHistoryAPITest(APITestCase):
         data = self.client.get(url).data
         self.assertEqual(data["error_message"], "FastAPI timeout x4")
         self.assertEqual(data["retry_count"], 0)
+        self.assertEqual(data["request_key"], str(self.failed.request_key))
+        self.assertIsNone(data["recorded_at"])
         self.assertIsNone(data["review"])
         self.assertIsNone(data["detections"])
 
@@ -1751,7 +1760,70 @@ class LiveStateTest(APITestCase):
             [a["alert_type"] for a in data["open_alerts"]],
             [AlertType.INSPECTION_GAP, AlertType.UNKNOWN],
         )
+        self.assertEqual(data["resolved_alerts_today"], [])
         self.assertIn("defect_rate", data["kpi"])
+
+    def test_resolved_alerts_today(self):
+        # G3: 한국시간 오늘 해소된 경보만, 최근 해소 순, 판정불가 포함
+        admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        reviewed = self.make_job(9, 51, Decision.UNKNOWN, ai_http=200)
+        Alert.objects.create(
+            device=self.camera,
+            inference_event=reviewed.event,
+            alert_type=AlertType.UNKNOWN,
+            message="판정불가: 육안 재검수 필요",
+            status=AlertStatus.RESOLVED,
+            resolved_at=self.at(9, 58),
+        )
+        # 00:10 한국시간 = 어제 15:10 UTC. 날짜를 한국시간으로 봐야 들어감
+        Alert.objects.create(
+            device=self.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            status=AlertStatus.RESOLVED,
+            gap_started_at=self.at(0, 5),
+            gap_ended_at=self.at(0, 9),
+            resolved_at=self.at(0, 10),
+        )
+        Alert.objects.create(
+            device=self.monitor,
+            alert_type=AlertType.MONITOR_CHECK,
+            message="감시 카메라 점검",
+            status=AlertStatus.RESOLVED,
+            resolved_at=self.at(10, 20),
+            resolved_by=admin,
+            resolve_note="렌즈 닦음",
+        )
+        # 어제 23:50 한국시간에 해소된 경보는 빠짐
+        Alert.objects.create(
+            device=self.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            status=AlertStatus.RESOLVED,
+            gap_started_at=self.at(23, 40, day=9),
+            gap_ended_at=self.at(23, 49, day=9),
+            resolved_at=self.at(23, 50, day=9),
+        )
+        data = LiveStateSerializer(services.build_live_state(self.at(10, 30))).data
+        rows = data["resolved_alerts_today"]
+        self.assertEqual(
+            [a["alert_type"] for a in rows],
+            [AlertType.MONITOR_CHECK, AlertType.UNKNOWN, AlertType.INSPECTION_GAP],
+        )
+        # 행 모양은 열린 경보와 같음. 수동 해소만 해소자 이름이 있음
+        self.assertEqual(set(rows[0]), set(data["open_alerts"][0]))
+        self.assertEqual(
+            [(a["resolved_by_name"], a["resolve_note"]) for a in rows],
+            [("박관리", "렌즈 닦음"), (None, ""), (None, "")],
+        )
+        # 열린 경보 2건은 그대로 열린 경보에만 있음
+        self.assertEqual(len(data["open_alerts"]), 2)
 
     def test_no_session_and_no_model(self):
         InspectionSession.objects.filter(id=self.session.id).update(
