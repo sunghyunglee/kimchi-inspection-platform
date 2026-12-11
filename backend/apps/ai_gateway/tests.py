@@ -8,12 +8,14 @@ import requests
 from apps.accounts.models import User
 from apps.devices.models import Device, DeviceRole, DeviceType
 from apps.inspections.models import InspectionJob, InspectionSession
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
+from .checks import check_mock_schedule
 from .models import AIModel, RawInferenceLog
-from .services import call_predict
+from .services import call_predict, parse_mock_schedule
 
 
 class AIModelConstraintTest(TestCase):
@@ -116,7 +118,7 @@ class CallPredictTest(SimpleTestCase):
         res.json.return_value = body
         return res
 
-    @override_settings(AI_USE_MOCK=True)
+    @override_settings(AI_USE_MOCK=True, AI_MOCK_SCHEDULE="")
     @mock.patch("apps.ai_gateway.services.requests.post")
     def test_mock_returns_fixed_response(self, post):
         result = call_predict(self.frame_path, self.fields)
@@ -172,3 +174,74 @@ class CallPredictTest(SimpleTestCase):
         result = call_predict(self.frame_path, self.fields)
         self.assertEqual(result.http_status, 502)
         self.assertEqual(result.response_payload, "Bad Gateway")
+
+
+@override_settings(AI_USE_MOCK=True)
+class MockScheduleTest(SimpleTestCase):
+    """
+    Mock 시각표: 촬영 시각(한국 시간)별로 응답 약속 모양 그대로 다른 결과를 냄
+    """
+
+    schedule = "10:15=unknown, 10:16=ng, 10:17=blur, 11:10-11:12=timeout"
+
+    def predict(self, utc_time):
+        # 한국 시간 = UTC + 9시간 (예: 01:15Z = 10:15)
+        fields = {
+            "request_key": "3f2a9c1e-7b1d-5c55-9a0e-2d4b6f8a1c33",
+            "device_code": "CAM-01",
+            "frame_ref": "frames/2026/12/10/101500.jpg",
+            "captured_at": f"2026-12-10T{utc_time}Z",
+        }
+        with override_settings(AI_MOCK_SCHEDULE=self.schedule):
+            return call_predict(Path("unused.jpg"), fields)
+
+    def box_confidence(self, result):
+        [box] = result.response_payload["detections"]
+        return box["box_confidence"]
+
+    def test_parse(self):
+        self.assertEqual(
+            parse_mock_schedule(self.schedule),
+            [
+                (615, 616, "unknown"),
+                (616, 617, "ng"),
+                (617, 618, "blur"),
+                (670, 672, "timeout"),
+            ],
+        )
+        self.assertEqual(parse_mock_schedule(""), [])
+
+    def test_parse_rejects_bad_entries(self):
+        for text in ["10:15", "10:15=maybe", "25:00=ng", "11:12-11:10=timeout"]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_mock_schedule(text)
+
+    def test_results_by_time(self):
+        self.assertEqual(self.predict("01:14:00").response_payload["detections"], [])
+        unknown = self.box_confidence(self.predict("01:15:00"))
+        self.assertTrue(settings.DETECT_MIN_CONF <= unknown < settings.NG_CONF)
+        ng = self.box_confidence(self.predict("01:16:30"))
+        self.assertGreaterEqual(ng, settings.NG_CONF)
+        blur = self.predict("01:17:00").response_payload
+        self.assertEqual((blur["frame_quality"], blur["detections"]), ("blur", []))
+        timeout = self.predict("02:11:00")
+        self.assertEqual(
+            (timeout.http_status, timeout.response_payload, timeout.error),
+            (None, None, "timeout"),
+        )
+        # 끝 분은 포함하지 않음 (11:12는 고정 응답)
+        self.assertEqual(self.predict("02:12:00").http_status, 200)
+
+    @override_settings(DETECT_MIN_CONF=0.25, NG_CONF=0.6)
+    def test_box_follows_thresholds(self):
+        # 기준값이 바뀌어도(R1.1) 판정불가·불량 박스가 그 사이·위에 옴
+        unknown = self.box_confidence(self.predict("01:15:00"))
+        self.assertTrue(0.25 <= unknown < 0.6)
+        self.assertGreaterEqual(self.box_confidence(self.predict("01:16:00")), 0.6)
+
+    def test_check_reports_bad_schedule(self):
+        with override_settings(AI_MOCK_SCHEDULE="10:15=maybe"):
+            [error] = check_mock_schedule(None)
+        self.assertEqual(error.id, "ai_gateway.E001")
+        with override_settings(AI_MOCK_SCHEDULE=self.schedule):
+            self.assertEqual(check_mock_schedule(None), [])
