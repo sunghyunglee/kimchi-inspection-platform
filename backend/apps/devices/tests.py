@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from . import services
 from .models import Device, DeviceRole, DeviceType
 
 
@@ -50,6 +51,60 @@ class DeviceConstraintTest(TestCase):
         # CK-02
         with self.assertRaises(IntegrityError), transaction.atomic():
             self.make_device("CAM-09", "CAMERA")
+
+
+class MonitorMotionTest(TestCase):
+    """
+    PL-08 2·3단계 (12 문서 5.8): 감시 카메라 최신 값 3개
+    """
+
+    def setUp(self):
+        self.monitor = Device.objects.create(
+            device_code="MON-01",
+            device_name="감시 카메라",
+            device_role=DeviceRole.MONITOR,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        self.t0 = timezone.now().replace(microsecond=0)
+
+    def test_motion_starts_flow(self):
+        services.update_monitor_motion(self.monitor, self.t0, moving=True)
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.last_seen_at, self.t0)
+        self.assertEqual(self.monitor.last_motion_at, self.t0)
+        self.assertEqual(self.monitor.motion_started_at, self.t0)
+
+    def test_flow_keeps_start(self):
+        services.update_monitor_motion(self.monitor, self.t0, moving=True)
+        later = self.t0 + timedelta(seconds=10)
+        services.update_monitor_motion(self.monitor, later, moving=True)
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.last_motion_at, later)
+        self.assertEqual(self.monitor.motion_started_at, self.t0)
+
+    def test_motion_after_silence_starts_new_flow(self):
+        # 영상이 끊겨 흐름 끝을 적지 못한 채 다음 날 다시 움직여도 새 흐름
+        services.update_monitor_motion(self.monitor, self.t0, moving=True)
+        later = self.t0 + timedelta(hours=20)
+        services.update_monitor_motion(self.monitor, later, moving=True)
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.motion_started_at, later)
+        self.assertEqual(self.monitor.last_motion_at, later)
+
+    def test_flow_ends_after_window(self):
+        services.update_monitor_motion(self.monitor, self.t0, moving=True)
+        # 1분까지는 흐르는 중, 1분 넘게 움직임이 없으면 흐름 끝 (영상 수신은 계속)
+        services.update_monitor_motion(
+            self.monitor, self.t0 + timedelta(seconds=60), moving=False
+        )
+        self.assertEqual(self.monitor.motion_started_at, self.t0)
+        end = self.t0 + timedelta(seconds=70)
+        services.update_monitor_motion(self.monitor, end, moving=False)
+        self.monitor.refresh_from_db()
+        self.assertIsNone(self.monitor.motion_started_at)
+        self.assertEqual(self.monitor.last_motion_at, self.t0)
+        self.assertEqual(self.monitor.last_seen_at, end)
 
 
 class DeviceAPITest(APITestCase):

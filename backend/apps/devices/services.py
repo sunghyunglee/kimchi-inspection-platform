@@ -1,3 +1,6 @@
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from rest_framework import status
 from rest_framework.exceptions import APIException
@@ -60,3 +63,34 @@ def update_device(device, **data):
     except IntegrityError:
         raise ActiveDeviceConflict()
     return device
+
+
+def update_monitor_motion(monitor, now, moving):
+    """
+    PL-08 2·3단계 (12 문서 5.8): 감시 카메라 영상을 받았을 때 최신 값 3개만 갱신 (BR-17)
+    받으면 last_seen_at, 움직이면 last_motion_at
+    마지막 움직임이 흐름 판단 창(FLOW_WINDOW_SEC)보다 오래되면 흐름 끝(motion_started_at NULL)
+    흐름 시작(motion_started_at) = 흐름이 끝난 뒤(또는 처음) 다시 움직인 시각
+    영상이 끊겨 흐름 끝을 적지 못했어도, 다시 움직일 때 마지막 움직임이 오래됐으면 새 흐름으로 봄
+    지금은 라인 시뮬레이터가 부르고, PL-08 watch_monitor_camera가 생기면 프레임 차이 결과로 부름
+    """
+    flow_ended = (
+        monitor.last_motion_at is None
+        or monitor.last_motion_at < now - timedelta(seconds=settings.FLOW_WINDOW_SEC)
+    )
+    monitor.last_seen_at = now
+    if moving:
+        if flow_ended or monitor.motion_started_at is None:
+            monitor.motion_started_at = now
+        monitor.last_motion_at = now
+    elif flow_ended:
+        monitor.motion_started_at = None
+    monitor.save(
+        update_fields=[
+            "last_seen_at",
+            "last_motion_at",
+            "motion_started_at",
+            "updated_at",
+        ]
+    )
+    return monitor

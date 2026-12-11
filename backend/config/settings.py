@@ -40,6 +40,8 @@ INSTALLED_APPS = [
     "apps.inspections",
     "apps.alerts",
     "apps.analytics",
+    # 개발용 도구 (모델 없음)
+    "apps.simulator",
 ]
 
 MIDDLEWARE = [
@@ -147,6 +149,11 @@ GAP_THRESHOLD_MIN = 5
 MONITOR_NO_MOTION_MIN = 5
 FLOW_WINDOW_SEC = 60
 STALE_JOB_MIN = 2
+
+# 주기 작업 시각 (12 문서 9장). 검사는 매 분 정각 + 몇 초(카메라가 정각 사진을 저장한 뒤), 감시 카메라 판단 주기(초)
+# 지금은 라인 시뮬레이터가 읽음. Celery Beat 일정은 10번에서
+INSPECTION_JOB_OFFSET_SEC = 5
+MONITOR_CHECK_SEC = 10
 
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
