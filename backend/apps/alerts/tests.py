@@ -284,7 +284,10 @@ class CheckAlertsTest(TestCase):
             device=self.inspection,
             request_key=uuid.uuid4(),
             scheduled_at=self.at(12, minute),
+            frame_ref=f"frames/2026/12/10/12{minute:02d}00.jpg",
+            captured_at=self.at(12, minute),
             status=status,
+            started_at=None if status == JobStatus.PENDING else created_at,
         )
         # created_at은 auto_now_add라 만든 뒤 바꿈
         InspectionJob.objects.filter(pk=job.pk).update(created_at=created_at)

@@ -110,6 +110,8 @@ class InspectionJob(models.Model):
     )
     request_key = models.UUIDField("요청키", unique=True)
     scheduled_at = models.DateTimeField("회차시각")
+    frame_ref = models.CharField("프레임경로", max_length=255)
+    captured_at = models.DateTimeField("촬영일시")
     status = models.CharField(
         "상태", max_length=10, choices=JobStatus.choices, default=JobStatus.PENDING
     )
@@ -117,6 +119,7 @@ class InspectionJob(models.Model):
     retry_count = models.IntegerField("재시도횟수", default=0)
     durations_ms = models.JSONField("처리시간(ms)", blank=True, default=dict)
     created_at = models.DateTimeField("생성일시", auto_now_add=True)
+    started_at = models.DateTimeField("시작일시", null=True, blank=True)
     finished_at = models.DateTimeField("완료일시", null=True, blank=True)
     updated_at = models.DateTimeField("수정일시", auto_now=True)
 
@@ -125,10 +128,18 @@ class InspectionJob(models.Model):
         verbose_name = "검사 요청"
         verbose_name_plural = "검사 요청"
         constraints = [
-            # CK-07
+            # CK-07: 시작 전(PENDING)이면 시작 시각 없음, 처리 중·성공이면 시작 시각 있음
             models.CheckConstraint(
                 condition=models.Q(status__in=JobStatus.values)
-                & models.Q(retry_count__range=(0, 3)),
+                & models.Q(retry_count__range=(0, 3))
+                & (
+                    ~models.Q(status=JobStatus.PENDING)
+                    | models.Q(started_at__isnull=True)
+                )
+                & (
+                    ~models.Q(status__in=[JobStatus.RUNNING, JobStatus.SUCCESS])
+                    | models.Q(started_at__isnull=False)
+                ),
                 name="ck_inspection_job_status",
             ),
             # CK-21

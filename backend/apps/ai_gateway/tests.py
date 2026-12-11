@@ -54,6 +54,8 @@ class RawInferenceLogConstraintTest(TestCase):
             device=device,
             request_key=uuid.uuid4(),
             scheduled_at=timezone.now(),
+            frame_ref="frames/CAM-01/0001.jpg",
+            captured_at=timezone.now(),
         )
 
     def make_log(self, **extra):
