@@ -3,6 +3,7 @@ from datetime import timedelta
 from apps.alerts.models import AlertType
 from apps.common.permissions import IsAdminRole
 from django.utils import timezone
+from django.views.generic import TemplateView
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -15,6 +16,15 @@ from .serializers import (
     DeviceSerializer,
     DeviceUpdateSerializer,
 )
+
+
+class DevicePageView(TemplateView):
+    """
+    SCR-06 카메라 관리 화면 (/dashboard/devices/)
+    역할 확인은 화면 JS(loadCurrentUser("ADMIN")), 실제 권한 검사는 카메라 API(IsAdminRole)
+    """
+
+    template_name = "devices/devices.html"
 
 
 class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):

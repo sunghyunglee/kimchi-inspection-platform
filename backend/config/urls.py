@@ -12,6 +12,7 @@ urlpatterns = [
     # 화면
     path("accounts/", include("apps.accounts.page_urls")),
     path("", include("apps.inspections.page_urls")),
+    path("", include("apps.devices.page_urls")),
 ]
 
 if settings.DEBUG:
