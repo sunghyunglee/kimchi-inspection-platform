@@ -639,7 +639,7 @@ class CreateInspectionJobTest(TestCase):
         call_command("run_inspection_once", stdout=out)
         self.assertIn("요청을 만들지 않았습니다: 새 사진이 없습니다.", out.getvalue())
 
-    @override_settings(AI_USE_MOCK=True)
+    @override_settings(AI_USE_MOCK=True, AI_MOCK_SCHEDULE="")
     def test_command_creates_job(self):
         call_command("loaddata", "mock_model", verbosity=0)
         now = timezone.localtime()
@@ -687,21 +687,28 @@ class RunInferenceTest(TestCase):
     def setUp(self):
         media = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, media)
-        override = override_settings(MEDIA_ROOT=media, AI_USE_MOCK=True)
+        # 로컬 .env의 Mock 시각표와 상관없이 고정 응답으로 시작
+        override = override_settings(
+            MEDIA_ROOT=media, AI_USE_MOCK=True, AI_MOCK_SCHEDULE=""
+        )
         override.enable()
         self.addCleanup(override.disable)
         self.frame_ref = "frames/2026/12/10/101500.jpg"
         self.frame_path = media / self.frame_ref
         self.frame_path.parent.mkdir(parents=True)
         self.frame_path.write_bytes(b"jpg")
-        self.captured_at = timezone.make_aware(datetime(2026, 12, 10, 10, 15))
-        self.job = InspectionJob.objects.create(
+        self.job = self.make_job(15)
+
+    def make_job(self, minute):
+        # 2026-12-10 10:{minute} 촬영 요청 (사진 파일은 같은 것을 씀)
+        captured_at = timezone.make_aware(datetime(2026, 12, 10, 10, minute))
+        return InspectionJob.objects.create(
             session=self.session,
             device=self.camera,
-            request_key=services.make_request_key(self.session.id, self.captured_at),
-            scheduled_at=self.captured_at,
+            request_key=services.make_request_key(self.session.id, captured_at),
+            scheduled_at=captured_at,
             frame_ref=self.frame_ref,
-            captured_at=self.captured_at,
+            captured_at=captured_at,
         )
 
     def run_inference(self):
@@ -786,6 +793,39 @@ class RunInferenceTest(TestCase):
         self.run_inference()
         self.job.refresh_from_db()
         self.assertEqual(self.job.error_message, "FastAPI timeout x3, HTTP 500 x1")
+
+    def test_mock_schedule_goes_through_rules(self, sleep):
+        # Mock 시각표: 응답 모양만 바꾸고 판정은 R1.0(judge)이 함 (기준값 숫자를 박지 않음)
+        cases = [
+            (16, "unknown", Decision.UNKNOWN, "low_confidence:"),
+            (17, "ng", Decision.NG, "foreign_object:plastic_stone_metal:"),
+            (18, "blur", Decision.UNKNOWN, "frame_quality:blur"),
+        ]
+        schedule = ",".join(f"10:{minute}={kind}" for minute, kind, *_ in cases)
+        with override_settings(AI_MOCK_SCHEDULE=schedule):
+            for minute, kind, decision, reason in cases:
+                with self.subTest(kind=kind):
+                    event = services.run_inference(self.make_job(minute).id)
+                    self.assertEqual(event.decision, decision)
+                    self.assertTrue(event.reasons[0].startswith(reason))
+            # 10:15는 시각표에 없음 → 고정 응답
+            self.assertEqual(self.run_inference().decision, Decision.OK)
+        # BR-05: 판정불가 2건(unknown, blur)은 재검수 경보 1건씩
+        self.assertEqual(Alert.objects.filter(alert_type=AlertType.UNKNOWN).count(), 2)
+        sleep.assert_not_called()
+
+    @override_settings(AI_MOCK_SCHEDULE="10:15=timeout")
+    def test_mock_schedule_timeout_fails_after_four_attempts(self, sleep):
+        # TC-04를 Mock으로 재현: 원천 4줄(응답 없음), FAILED, 결과 없음
+        self.assertIsNone(self.run_inference())
+        logs = RawInferenceLog.objects.filter(job=self.job)
+        self.assertEqual(logs.count(), 4)
+        self.assertTrue(all(log.http_status is None for log in logs))
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.FAILED)
+        self.assertEqual(self.job.error_message, "FastAPI timeout x4")
+        self.assertFalse(InferenceEvent.objects.exists())
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
 
 
 @override_settings(DETECT_MIN_CONF=0.3, NG_CONF=0.5, RULE_VERSION="R1.0")

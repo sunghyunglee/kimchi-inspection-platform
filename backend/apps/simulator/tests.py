@@ -78,7 +78,10 @@ class LineSimulatorTest(TestCase):
         self.media = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.media)
         override = override_settings(
-            MEDIA_ROOT=self.media, FRAME_DIR=self.media / "frames", AI_USE_MOCK=True
+            MEDIA_ROOT=self.media,
+            FRAME_DIR=self.media / "frames",
+            AI_USE_MOCK=True,
+            AI_MOCK_SCHEDULE="",
         )
         override.enable()
         self.addCleanup(override.disable)
