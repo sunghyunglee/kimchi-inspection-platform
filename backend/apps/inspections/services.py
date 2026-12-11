@@ -743,7 +743,7 @@ def broadcast_correction_created(correction):
 def build_live_state(now=None):
     """
     SCR-02 실시간 현황: 화면 진입과 WebSocket 재연결 때 한 번에 받는 값
-    가동 세션, 카메라 상태, 최신 결과 20건(검사 실패 줄 포함), 열린 경보, 오늘 KPI
+    가동 세션, 카메라 상태, 최신 결과 20건(검사 실패 줄 포함), 열린 경보, 오늘 해소된 경보, 오늘 KPI
     """
     now = now or timezone.now()
     monitor = Device.objects.filter(
@@ -765,6 +765,12 @@ def build_live_state(now=None):
         "open_alerts": Alert.objects.filter(status=AlertStatus.OPEN)
         .select_related("device", "resolved_by")
         .order_by("-created_at", "-id"),
+        # 한국시간 오늘 해소된 경보, 판정불가 포함, 최근 해소 순 (G3)
+        "resolved_alerts_today": Alert.objects.filter(
+            status=AlertStatus.RESOLVED, resolved_at__date=timezone.localdate(now)
+        )
+        .select_related("device", "resolved_by")
+        .order_by("-resolved_at", "-id"),
         "kpi": today_kpi(now),
     }
 
