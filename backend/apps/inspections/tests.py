@@ -15,7 +15,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -790,10 +790,9 @@ class RefineInferenceTest(TestCase):
         )
 
     def refine(self, drop=(), **changes):
+        # 응답 약속(12 문서 10.1)의 AI 서버 필드만
         payload = {
             "model_key": "mock",
-            "predicted_label": "clean",
-            "max_confidence": None,
             "detections": [],
             "frame_quality": "ok",
             "elapsed_ms": 0,
@@ -831,6 +830,8 @@ class RefineInferenceTest(TestCase):
         self.assertEqual(event.decision, Decision.OK)
         self.assertEqual(event.reasons, [])
         self.assertEqual(event.detect_count, 0)
+        self.assertEqual(event.predicted_label, "clean")
+        self.assertIsNone(event.max_confidence)
         self.assertEqual(event.rule_version, "R1.0")
         self.assertEqual(event.frame_ref, "frames/2026/12/10/101500.jpg")
         self.assertEqual(event.captured_at, self.captured_at)
@@ -854,17 +855,18 @@ class RefineInferenceTest(TestCase):
 
     def test_sure_box_is_ng_and_weak_box_dropped(self):
         event = self.refine(
-            predicted_label="foreign_object",
-            max_confidence=0.88,
             detections=[
                 self.box(1, "plastic_stone_metal", 0.88),
                 self.box(2, "twig", 0.35),
-                self.box(0, "leaf", 0.12),
+                self.box(0, "leaf_paper", 0.12),
             ],
         )
         self.assertEqual(event.decision, Decision.NG)
         self.assertEqual(event.reasons, ["foreign_object:plastic_stone_metal:0.88"])
         self.assertEqual(event.detect_count, 2)
+        # 백엔드 계산 (PL-03 2번)
+        self.assertEqual(event.predicted_label, "foreign_object")
+        self.assertEqual(event.max_confidence, 0.88)
         names = set(event.detections.values_list("class_name", flat=True))
         self.assertEqual(names, {"plastic_stone_metal", "twig"})
         self.assertFalse(Alert.objects.exists())
@@ -872,7 +874,6 @@ class RefineInferenceTest(TestCase):
     def test_sure_box_wins_over_bad_frame(self):
         # 1번 조건(NG)을 먼저 봄
         event = self.refine(
-            max_confidence=0.6,
             detections=[self.box(1, "plastic_stone_metal", 0.6)],
             frame_quality="blur",
         )
@@ -894,12 +895,36 @@ class RefineInferenceTest(TestCase):
         self.assertEqual(sent, ["event.created", "alert.opened"])
 
     def test_low_confidence_is_unknown(self):
-        # TC-02: 최고 신뢰도 0.41
-        event = self.refine(max_confidence=0.41, detections=[self.box(2, "twig", 0.41)])
+        # TC-02: 최고 신뢰도 0.41 (AI가 max_confidence를 보내지 않아도 백엔드가 계산)
+        event = self.refine(detections=[self.box(2, "twig", 0.41)])
         self.assertEqual(event.decision, Decision.UNKNOWN)
         self.assertEqual(event.reasons, ["low_confidence:0.41"])
         self.assertEqual(event.detect_count, 1)
+        self.assertEqual(event.max_confidence, 0.41)
         self.assertEqual(Alert.objects.count(), 1)
+
+    def test_ai_label_and_confidence_ignored(self):
+        # AI가 보낸 predicted_label·max_confidence는 원천에만 남고 쓰지 않음
+        event = self.refine(predicted_label="foreign_object", max_confidence=0.41)
+        self.assertEqual(event.decision, Decision.OK)
+        self.assertEqual(event.predicted_label, "clean")
+        self.assertIsNone(event.max_confidence)
+
+    def test_weak_box_only_is_ok(self):
+        # 최고 신뢰도는 0.3 미만 박스까지 포함, 박스는 저장하지 않음 (JR-04)
+        event = self.refine(detections=[self.box(0, "leaf_paper", 0.12)])
+        self.assertEqual(event.decision, Decision.OK)
+        self.assertEqual(event.predicted_label, "clean")
+        self.assertEqual(event.max_confidence, 0.12)
+        self.assertEqual(event.detect_count, 0)
+
+    def test_class_pair_mismatch_fails(self):
+        # class_id 1의 이름은 plastic_stone_metal
+        self.assertIsNone(self.refine(detections=[self.box(1, "twig", 0.9)]))
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.FAILED)
+        self.assertEqual(self.job.error_message, "invalid response")
+        self.assertFalse(InferenceEvent.objects.exists())
 
     def test_missing_field_fails(self):
         self.assertIsNone(self.refine(drop=["frame_quality"]))
@@ -922,6 +947,95 @@ class RefineInferenceTest(TestCase):
         raw_log = RawInferenceLog.objects.get(job=self.job)
         self.assertIsNone(services.refine_inference(self.job, raw_log))
         self.assertEqual(InferenceEvent.objects.get(), first)
+
+
+class ResponseContractTest(SimpleTestCase):
+    """
+    AI 응답 약속 검사 (12 문서 10.1, PL-03 1번)
+    """
+
+    BOX = {
+        "class_id": 1,
+        "class_name": "plastic_stone_metal",
+        "box_confidence": 0.88,
+        "bbox": [120, 40, 210, 130],
+    }
+
+    def payload(self, **changes):
+        payload = {
+            "model_key": "yolo-kimchi-v1.0",
+            "detections": [
+                {
+                    "class_id": class_id,
+                    "class_name": class_name,
+                    "box_confidence": 0.5,
+                    "bbox": [10, 20, 30.5, 40],
+                }
+                for class_id, class_name in services.CLASS_NAMES.items()
+            ],
+            "frame_quality": "ok",
+            "elapsed_ms": 42,
+        }
+        payload.update(changes)
+        return payload
+
+    def test_contract_response_valid(self):
+        # 이물 종류 7개 모두, 흐림(blur)도 허용
+        self.assertTrue(services.is_valid_response(self.payload()))
+        self.assertTrue(
+            services.is_valid_response(
+                self.payload(detections=[], frame_quality="blur")
+            )
+        )
+
+    def test_mock_response_follows_contract(self):
+        # Mock은 AI 서버가 만드는 필드만 보냄 (max_confidence·predicted_label 없음)
+        self.assertTrue(services.is_valid_response(MOCK_RESPONSE))
+        self.assertEqual(
+            set(MOCK_RESPONSE),
+            {"model_key", "detections", "frame_quality", "elapsed_ms"},
+        )
+
+    def test_extra_fields_allowed(self):
+        # 약속 밖 필드·백엔드 계산 필드를 보내도 통과 (원천에만 남음)
+        payload = self.payload(predicted_label="clean", max_confidence=2, note="x")
+        self.assertTrue(services.is_valid_response(payload))
+
+    def test_broken_box_rejected(self):
+        broken = {
+            "class_id 7": {"class_id": 7},
+            "class_id -1": {"class_id": -1},
+            "class_id 문자열": {"class_id": "1"},
+            "class_id 실수": {"class_id": 1.0},
+            "class_id true": {"class_id": True},
+            "class_name 짝 틀림": {"class_name": "twig"},
+            "box_confidence 1 초과": {"box_confidence": 1.2},
+            "bbox 3개": {"bbox": [120, 40, 210]},
+            "bbox x1 >= x2": {"bbox": [210, 40, 120, 130]},
+            "bbox y1 >= y2": {"bbox": [120, 130, 210, 40]},
+            "bbox 음수": {"bbox": [-1, 40, 210, 130]},
+            "bbox 문자열": {"bbox": ["120", 40, 210, 130]},
+        }
+        for name, change in broken.items():
+            with self.subTest(name):
+                payload = self.payload(detections=[{**self.BOX, **change}])
+                self.assertFalse(services.is_valid_response(payload))
+
+    def test_broken_body_rejected(self):
+        broken = {
+            "frame_quality overlap": self.payload(frame_quality="overlap"),
+            "detections 리스트 아님": self.payload(detections=self.BOX),
+            "검출 항목이 dict 아님": self.payload(detections=["plastic"]),
+            "검출 필드 빠짐": self.payload(detections=[{"class_id": 1}]),
+            "본문이 dict 아님": ["model_key"],
+        }
+        for field in ("model_key", "detections", "frame_quality"):
+            payload = self.payload()
+            del payload[field]
+            broken[f"{field} 없음"] = payload
+        for name, payload in broken.items():
+            with self.subTest(name):
+                self.assertFalse(services.is_valid_response(payload))
 
 
 class InspectionHistoryAPITest(APITestCase):

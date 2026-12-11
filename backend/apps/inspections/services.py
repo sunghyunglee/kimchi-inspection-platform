@@ -289,8 +289,21 @@ def run_inference(job_id):
     return None
 
 
-RESPONSE_FIELDS = ("model_key", "predicted_label", "detections", "frame_quality")
+# AI 응답 약속 (12 문서 10.1): AI 서버가 만드는 필수 필드
+# max_confidence·predicted_label은 백엔드가 계산 (AI가 보내도 원천에만 남고 쓰지 않음)
+RESPONSE_FIELDS = ("model_key", "detections", "frame_quality")
 DETECTION_FIELDS = ("class_id", "class_name", "box_confidence", "bbox")
+FRAME_QUALITIES = ("ok", "blur")
+# 이물 종류 대응표 (04 문서 TBL-08-C03·C04, 4는 비워 둔 번호)
+CLASS_NAMES = {
+    0: "leaf_paper",
+    1: "plastic_stone_metal",
+    2: "twig",
+    3: "insect",
+    4: "rubber_glove",
+    5: "disease_browning",
+    6: "green_onion_pepper",
+}
 
 
 def refine_inference(job, raw_log):
@@ -307,7 +320,13 @@ def refine_inference(job, raw_log):
         fail_job(job, "unknown model_key")
         return None
 
-    decision, reasons = judge(payload)
+    # 백엔드 계산: 최고 신뢰도는 0.3 미만 박스까지 포함, 검출이 없으면 None (JR-03)
+    max_confidence = max(
+        (d["box_confidence"] for d in payload["detections"]), default=None
+    )
+    decision, reasons = judge(
+        payload["detections"], payload["frame_quality"], max_confidence
+    )
     # 0.3 미만 박스는 노이즈로 보고 원천에만 남김
     detections = [
         d
@@ -321,8 +340,8 @@ def refine_inference(job, raw_log):
                 job=job,
                 ai_model=ai_model,
                 frame_ref=job.frame_ref,
-                predicted_label=payload["predicted_label"],
-                max_confidence=payload.get("max_confidence"),
+                predicted_label="foreign_object" if detections else "clean",
+                max_confidence=max_confidence,
                 decision=decision,
                 rule_version=settings.RULE_VERSION,
                 detect_count=len(detections),
@@ -370,38 +389,68 @@ def refine_inference(job, raw_log):
 
 def is_valid_response(payload):
     """
-    응답 검사: 필수 필드, 검출 항목 형식, 신뢰도 0~1 (12 문서 10.1)
+    응답 검사 (12 문서 10.1 응답 약속, PL-03 1번): 필수 필드, frame_quality ok·blur,
+    검출마다 class_id 0~6과 class_name 짝, box_confidence 0~1, bbox [x1, y1, x2, y2]
     """
     if not isinstance(payload, dict) or not all(f in payload for f in RESPONSE_FIELDS):
         return False
-    max_confidence = payload.get("max_confidence")
-    if max_confidence is not None and not is_confidence(max_confidence):
+    if payload["frame_quality"] not in FRAME_QUALITIES:
         return False
     detections = payload["detections"]
     return isinstance(detections, list) and all(
-        isinstance(d, dict)
-        and all(f in d for f in DETECTION_FIELDS)
-        and is_confidence(d["box_confidence"])
-        for d in detections
+        is_valid_detection(d) for d in detections
     )
 
 
+def is_valid_detection(detection):
+    if not isinstance(detection, dict) or not all(
+        f in detection for f in DETECTION_FIELDS
+    ):
+        return False
+    class_id = detection["class_id"]
+    return (
+        is_integer(class_id)
+        and CLASS_NAMES.get(class_id) == detection["class_name"]
+        and is_confidence(detection["box_confidence"])
+        and is_bbox(detection["bbox"])
+    )
+
+
+def is_bbox(value):
+    """원본 사진 픽셀 좌표 [x1, y1, x2, y2], 0 ≤ x1 < x2, 0 ≤ y1 < y2"""
+    if not isinstance(value, list) or len(value) != 4:
+        return False
+    if not all(is_number(v) for v in value):
+        return False
+    x1, y1, x2, y2 = value
+    return 0 <= x1 < x2 and 0 <= y1 < y2
+
+
+def is_integer(value):
+    # JSON true·false는 정수로 보지 않음
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def is_confidence(value):
-    return isinstance(value, (int, float)) and 0 <= value <= 1
+    return is_number(value) and 0 <= value <= 1
 
 
-def judge(payload):
+def judge(detections, frame_quality, max_confidence):
     """
     판정 규칙 R1.0 (03 문서 4장): 위에서부터 처음 맞는 조건으로 판정
+    max_confidence는 백엔드가 detections에서 계산한 값 (AI가 보낸 값은 쓰지 않음)
     """
-    sure = [d for d in payload["detections"] if d["box_confidence"] >= settings.NG_CONF]
+    sure = [d for d in detections if d["box_confidence"] >= settings.NG_CONF]
     if sure:
         return Decision.NG, [
             f"foreign_object:{d['class_name']}:{d['box_confidence']:.2f}" for d in sure
         ]
-    if payload["frame_quality"] != "ok":
-        return Decision.UNKNOWN, [f"frame_quality:{payload['frame_quality']}"]
-    max_confidence = payload.get("max_confidence")
+    if frame_quality != "ok":
+        return Decision.UNKNOWN, [f"frame_quality:{frame_quality}"]
     if (
         max_confidence is not None
         and settings.DETECT_MIN_CONF <= max_confidence < settings.NG_CONF
