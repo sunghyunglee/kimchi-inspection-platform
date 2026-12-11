@@ -3,9 +3,9 @@
 | 항목 | 내용 |
 |---|---|
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
-| 버전 | 설계 기준선 v1.7 (ERD v0.9 · 화면 v1.6.2 · 파이프라인 v1.4) |
+| 버전 | 설계 기준선 v1.9 (ERD v1.0 · 화면 v1.6.2 · 파이프라인 v1.6) |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-09 |
+| 작성일 | 2026-12-10 |
 
 ## 1. KPI 목록
 
@@ -46,13 +46,13 @@
 | KPI-05 | TBL-07-C11 | `inference_event.captured_at` |
 | KPI-05 | TBL-13-C05 | `mart_daily.ok_count` |
 | KPI-05 | TBL-13-C06 | `mart_daily.ng_count` |
-| KPI-06 | TBL-05-C06 | `inspection_job.status` |
+| KPI-06 | TBL-05-C08 | `inspection_job.status` |
 | KPI-06 | TBL-05-C05 | `inspection_job.scheduled_at` |
 | KPI-06 | TBL-13-C10 | `mart_daily.failed_job_count` |
 | KPI-07 | TBL-07-C07 | `inference_event.decision` |
 | KPI-07 | TBL-13-C07 | `mart_daily.unknown_count` |
 | KPI-07 | TBL-13-C04 | `mart_daily.total_count` |
-| KPI-08 | TBL-05-C09 | `inspection_job.durations_ms` |
+| KPI-08 | TBL-05-C11 | `inspection_job.durations_ms` |
 | KPI-08 | TBL-13-C12 | `mart_daily.avg_ai_ms` |
 | KPI-09 | TBL-07-C11 | `inference_event.captured_at` |
 | KPI-09 | TBL-07-C07 | `inference_event.decision` |
