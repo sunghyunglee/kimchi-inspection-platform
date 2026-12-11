@@ -283,3 +283,44 @@ class DeviceAPITest(APITestCase):
         response = self.client.get(url, {"days": 0})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("days", response.data)
+
+
+class DevicePageTest(TestCase):
+    """
+    SCR-06 카메라 관리 화면 (/dashboard/devices/)
+    화면은 토큰 없이 열리고, 역할 확인은 devices.js의 loadCurrentUser("ADMIN"), 실제 권한 검사는 카메라 API
+    """
+
+    url = reverse("device-page")
+
+    def test_device_page(self):
+        response = self.client.get(self.url)
+        self.assertEqual(self.url, "/dashboard/devices/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "devices/devices.html")
+        for element_id in [
+            "modelBadge",
+            "refreshButton",
+            "deviceTableBody",
+            "monitorPanel",
+            "alertTableBody",
+            "readyList",
+            "registerForm",
+        ]:
+            self.assertContains(response, f'id="{element_id}"')
+        self.assertContains(response, "js/devices.js")
+
+    def test_header_has_admin_link(self):
+        # 관리자 메뉴에 카메라 관리 (작업자에게는 api.js가 숨김)
+        response = self.client.get(self.url)
+        self.assertContains(
+            response,
+            '<a href="/dashboard/devices/" data-role="ADMIN" hidden>카메라 관리</a>',
+            html=True,
+        )
+
+    def test_page_elements_do_not_use_data_role(self):
+        # api.js loadCurrentUser가 [data-role] 요소를 역할에 따라 숨김 → 화면 요소는 data-device-role
+        response = self.client.get(self.url)
+        content = response.content.decode().split("</header>", 1)[1]
+        self.assertNotIn("data-role", content)

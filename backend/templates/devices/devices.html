@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}카메라 관리 · 김치 배추 이물 검사 시스템{% endblock %}
+
+{% block header %}{% include "includes/app_header.html" %}{% endblock %}
+
+{% block content %}
+{# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김) → 역할 표시는 data-device-role #}
+<section class="page-bar">
+    <h2>카메라 관리</h2>
+    <!-- SCR-06-E06 모델 표시 (상단 바로 옮기는 것은 SCR-05) -->
+    <span id="modelBadge" class="badge">사용 중 모델 확인 중</span>
+    <span id="clockText" class="muted"></span>
+    <span id="lastUpdated" class="muted"></span>
+    <button type="button" id="refreshButton" class="btn-ghost" disabled>불러오는 중…</button>
+</section>
+<p id="pageMessage" class="form-message" role="status"></p>
+
+<div class="devices-layout">
+    <div class="devices-main">
+        <!-- SCR-06-E01 카메라 목록 · E02 사용 중지 / 사용 중 지정 -->
+        <section id="deviceListPanel" class="panel">
+            <div class="panel-head">
+                <h2>카메라 목록</h2>
+                <p class="muted panel-hint">역할마다 사용 중은 1대만 · 지우지 않고 사용 중지</p>
+            </div>
+            <div class="table-wrap">
+                <table id="deviceTable" class="data-table">
+                    <thead>
+                        <tr>
+                            <th>장치코드</th>
+                            <th>장치명</th>
+                            <th>역할</th>
+                            <th>종류</th>
+                            <th>사용</th>
+                            <th>최종 수신</th>
+                            <th>마지막 움직임</th>
+                            <th>흐름 시작</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody id="deviceTableBody">
+                        <tr><td colspan="9" class="table-empty">불러오는 중…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="muted table-note">검사 카메라: 최종 수신 = 마지막 사진. 감시 카메라: 최종 수신 = 마지막 영상, 마지막 움직임 · 흐름 시작은 최신 값만 저장합니다(이력 없음). 검사 카메라의 움직임 칸은 항상 비어 있습니다.</p>
+        </section>
+
+        <!-- SCR-06-E03 감시 카메라 상세 -->
+        <section id="monitorPanel" class="panel">
+            <div class="panel-head">
+                <h2>감시 카메라 <span id="monitorCode"></span> 상세</h2>
+            </div>
+            <p id="monitorEmpty" class="muted" hidden>사용 중인 감시 카메라가 없습니다.</p>
+            <div id="monitorBody" class="monitor-body">
+                <div id="monitorVideo" class="video-box">라이브 영상은 감시 카메라 판단(PL-08) 단계에서 연결합니다.</div>
+                <div>
+                    <dl id="monitorInfo" class="info-list">
+                        <dt>장치코드 · 이름</dt><dd id="monitorName">-</dd>
+                        <dt>역할 · 종류</dt><dd id="monitorRoleType">-</dd>
+                        <dt>최종 영상 수신</dt><dd id="monitorLastSeen">-</dd>
+                        <dt>마지막 움직임</dt><dd id="monitorLastMotion">-</dd>
+                        <dt>흐름 시작</dt><dd id="monitorFlowStart">-</dd>
+                        <dt>등록</dt><dd id="monitorCreated">-</dd>
+                    </dl>
+                    <p class="muted rule-note">판단 기준: 움직임 확인 10초마다 · 흐름 = 최근 1분 안에 움직임 · 끊김 = 영상 30초 없음 · 점검 = 사진은 오는데 움직임 5분 없음</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- SCR-06-E04 카메라 경보 이력 -->
+        <section id="alertPanel" class="panel">
+            <div class="panel-head">
+                <h2>카메라 경보 이력</h2>
+                <p class="muted panel-hint">최근 7일 · 경보는 세션이 열려 있을 때만 생김</p>
+            </div>
+            <div class="table-wrap">
+                <table id="alertTable" class="data-table">
+                    <thead>
+                        <tr>
+                            <th>발생</th>
+                            <th>종류</th>
+                            <th>카메라</th>
+                            <th>공백 구간</th>
+                            <th>해소</th>
+                            <th>해소 방식 · 사유</th>
+                        </tr>
+                    </thead>
+                    <tbody id="alertTableBody">
+                        <tr><td colspan="6" class="table-empty">불러오는 중…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <div class="devices-side">
+        <!-- SCR-06-E05 가동 준비 확인 (표시만, 다른 버튼을 막지 않음) -->
+        <section id="readyPanel" class="panel">
+            <div class="panel-head">
+                <h2>가동 준비 확인</h2>
+            </div>
+            <ul id="readyList" class="check-list">
+                <li data-check="inspection" data-state="wait">
+                    <span class="check-mark">…</span><span class="check-text">검사 카메라 사용 중 1대</span><span class="check-value"></span>
+                </li>
+                <li data-check="monitor" data-state="wait">
+                    <span class="check-mark">…</span><span class="check-text">감시 카메라 사용 중 1대 · 영상 수신</span><span class="check-value"></span>
+                </li>
+                <li data-check="model" data-state="wait">
+                    <span class="check-mark">…</span><span class="check-text">AI 모델 사용 중 1개</span><span class="check-value"></span>
+                </li>
+                <li data-check="photo" data-state="wait">
+                    <span class="check-mark">…</span><span class="check-text">검사 카메라 사진</span><span class="check-value"></span>
+                </li>
+            </ul>
+            <p class="muted">가동 전에는 검사 카메라 사진이 없습니다. 작업자가 검사를 시작한 뒤 첫 사진이 들어오면 이 목록의 최종 수신이 바뀝니다.</p>
+        </section>
+
+        <!-- SCR-06-E07 카메라 등록 (사용 안 함으로 등록, 사용 중 지정은 목록에서) -->
+        <section id="registerPanel" class="panel">
+            <div class="panel-head">
+                <h2>카메라 등록</h2>
+            </div>
+            <form id="registerForm" class="register-form" novalidate>
+                <label for="deviceCode">장치코드 (중복 불가)</label>
+                <input id="deviceCode" name="device_code" type="text" maxlength="30" required placeholder="CAM-04" autocomplete="off">
+                <p class="field-error" data-error-for="device_code"></p>
+
+                <label for="deviceName">장치명</label>
+                <input id="deviceName" name="device_name" type="text" maxlength="50" required placeholder="예: 2호 예비 감시 카메라" autocomplete="off">
+                <p class="field-error" data-error-for="device_name"></p>
+
+                <fieldset class="segmented">
+                    <legend>역할</legend>
+                    <label><input type="radio" name="device_role" value="INSPECTION" required><span>검사 INSPECTION</span></label>
+                    <label><input type="radio" name="device_role" value="MONITOR"><span>감시 MONITOR</span></label>
+                </fieldset>
+                <p class="field-error" data-error-for="device_role"></p>
+
+                <fieldset class="segmented">
+                    <legend>종류</legend>
+                    <label><input type="radio" name="device_type" value="MOCK" checked><span>MOCK</span></label>
+                    <label><input type="radio" name="device_type" value="USB"><span>USB</span></label>
+                    <label><input type="radio" name="device_type" value="JETSON"><span>JETSON</span></label>
+                </fieldset>
+                <p class="field-error" data-error-for="device_type"></p>
+
+                <span class="field-label">사용</span>
+                <p class="readonly-field">사용 안 함으로 등록 (사용 중 지정은 목록에서)</p>
+
+                <button type="submit" id="registerButton" class="btn-primary">등록</button>
+                <p id="registerMessage" class="form-message" role="status"></p>
+            </form>
+        </section>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{% static 'js/devices.js' %}"></script>
+{% endblock %}
