@@ -3,9 +3,9 @@
 | 항목 | 내용 |
 |---|---|
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
-| 버전 | 설계 기준선 v1.7 (ERD v0.9 · 화면 v1.6.2 · 파이프라인 v1.4) |
+| 버전 | 설계 기준선 v1.9 (ERD v1.0 · 화면 v1.6.2 · 파이프라인 v1.6) |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-09 |
+| 작성일 | 2026-12-10 |
 
 ## 1. 엔터티 목록
 
@@ -26,9 +26,9 @@
 | TBL-13 | `mart_daily` | `MartDaily` | 일별 검사 통계 | Mart | `id` |
 | TBL-14 | `mart_defect_daily` | `MartDefectDaily` | 이물 종류별 일별 통계 | Mart | `id` |
 
-## 2. ERD (v0.9)
+## 2. ERD (v1.0)
 
-[![ERD v0.9](./images/erd-v0.9.png)](./images/erd-v0.9.png)
+[![ERD v1.0](./images/erd-v1.0.png)](./images/erd-v1.0.png)
 
 | 표기 | 의미 |
 |---|---|
