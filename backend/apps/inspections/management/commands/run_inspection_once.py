@@ -23,11 +23,11 @@ class Command(BaseCommand):
         scheduled = timezone.localtime(job.scheduled_at)
         self.stdout.write(
             self.style.SUCCESS(
-                f"요청 {job.id} 생성: 회차 {scheduled:%H:%M}, 사진 {result.frame_ref}"
+                f"요청 {job.id} 생성: 회차 {scheduled:%H:%M}, 사진 {job.frame_ref}"
             )
         )
 
-        event = services.run_inference(job.id, result.frame_ref, result.captured_at)
+        event = services.run_inference(job.id)
         if event:
             line = f"판정 {event.decision}: 검출 {event.detect_count}개"
             if event.reasons:

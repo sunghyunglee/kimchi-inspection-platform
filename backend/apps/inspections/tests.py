@@ -107,6 +107,8 @@ class InspectionTestData(TestCase):
             "device": cls.device,
             "request_key": uuid.uuid4(),
             "scheduled_at": cls.scheduled_at,
+            "frame_ref": "frames/CAM-01/0001.jpg",
+            "captured_at": cls.scheduled_at,
         }
         fields.update(extra)
         return InspectionJob.objects.create(**fields)
@@ -128,6 +130,23 @@ class InspectionJobConstraintTest(InspectionTestData):
         # CK-07
         with self.assertRaises(IntegrityError), transaction.atomic():
             self.make_job(status="DONE")
+
+    def test_pending_with_started_at_rejected(self):
+        # CK-07: 시작 안 한 요청에 시작 시각 없음
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.make_job(started_at=self.scheduled_at)
+
+    def test_running_success_without_started_at_rejected(self):
+        # CK-07: 처리 중·성공 요청은 시작 시각 있음
+        for status in (JobStatus.RUNNING, JobStatus.SUCCESS):
+            with self.subTest(status=status):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    self.make_job(status=status)
+
+    def test_failed_without_started_at_allowed(self):
+        # 시작 전에 멈춘 요청 정리(PL-05)로 FAILED가 되면 시작 시각 없음
+        job = self.make_job(status=JobStatus.FAILED)
+        self.assertIsNone(job.started_at)
 
     def test_session_with_jobs_protected(self):
         self.make_job()
@@ -463,8 +482,11 @@ class CreateInspectionJobTest(TestCase):
         self.assertEqual(
             job.request_key, services.make_request_key(self.session.id, self.at(10, 15))
         )
-        self.assertEqual(result.frame_ref, "frames/2026/12/10/101530.jpg")
-        self.assertEqual(result.captured_at, self.at(10, 15, 30))
+        # 고른 사진 경로·촬영 시각은 요청 행에 저장, 시작 시각은 PL-02에서
+        saved = InspectionJob.objects.get(pk=job.pk)
+        self.assertEqual(saved.frame_ref, "frames/2026/12/10/101530.jpg")
+        self.assertEqual(saved.captured_at, self.at(10, 15, 30))
+        self.assertIsNone(saved.started_at)
         self.camera.refresh_from_db()
         self.assertEqual(self.camera.last_seen_at, self.now)
 
@@ -506,6 +528,7 @@ class CreateInspectionJobTest(TestCase):
 
     def test_open_gap_alert_resolved(self):
         # BR-07: 13:15 커넥터 재연결처럼 사진이 다시 들어오면 검사 공백 경보 해소
+        # 공백 끝 = 10:16:00 사진 촬영 시각, 해소 시각 = 처리한 10:16:05
         gap = Alert.objects.create(
             device=self.camera,
             alert_type=AlertType.INSPECTION_GAP,
@@ -517,10 +540,27 @@ class CreateInspectionJobTest(TestCase):
             services.create_inspection_job(now=self.now)
         gap.refresh_from_db()
         self.assertEqual(gap.status, AlertStatus.RESOLVED)
-        self.assertEqual(gap.gap_ended_at, self.now)
+        self.assertEqual(gap.gap_ended_at, self.at(10, 16))
         self.assertEqual(gap.resolved_at, self.now)
         self.assertIsNone(gap.resolved_by)
         self.assertEqual(len(callbacks), 2)
+
+    def test_gap_alert_opened_after_photo_resolved(self):
+        # CK-14: 경보가 열리기 전에 찍힌 사진이 들어와도 공백 끝은 공백 시작보다 이르지 않음
+        # 10:16:00 사진 → 공백 시작 10:16:40으로 경보가 열림 → 10:17:05 처리
+        gap = Alert.objects.create(
+            device=self.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            gap_started_at=self.at(10, 16, 40),
+        )
+        self.put_frame("101600")
+        result = services.create_inspection_job(now=self.at(10, 17, 5))
+        self.assertEqual(result.job.scheduled_at, self.at(10, 16))
+        gap.refresh_from_db()
+        self.assertEqual(gap.status, AlertStatus.RESOLVED)
+        self.assertEqual(gap.gap_ended_at, self.at(10, 16, 40))
+        self.assertEqual(gap.resolved_at, self.at(10, 17, 5))
 
     def run_minutes(self, photo_delay, run_delay):
         """
@@ -626,10 +666,13 @@ class RunInferenceTest(TestCase):
             device=self.camera,
             request_key=services.make_request_key(self.session.id, self.captured_at),
             scheduled_at=self.captured_at,
+            frame_ref=self.frame_ref,
+            captured_at=self.captured_at,
         )
 
     def run_inference(self):
-        return services.run_inference(self.job.id, self.frame_ref, self.captured_at)
+        # 요청 id만 넘김: 사진 경로·촬영 시각은 요청 행에서 읽음
+        return services.run_inference(self.job.id)
 
     def test_mock_success_saves_one_raw_log(self, sleep):
         event = self.run_inference()
@@ -650,6 +693,8 @@ class RunInferenceTest(TestCase):
         self.job.refresh_from_db()
         self.assertEqual(self.job.status, JobStatus.SUCCESS)
         self.assertEqual(self.job.retry_count, 0)
+        self.assertLessEqual(self.job.created_at, self.job.started_at)
+        self.assertLessEqual(self.job.started_at, raw_log.requested_at)
         sleep.assert_not_called()
 
     def test_second_delivery_does_nothing(self, sleep):
@@ -738,7 +783,10 @@ class RefineInferenceTest(TestCase):
             device=self.camera,
             request_key=uuid.uuid4(),
             scheduled_at=self.captured_at,
+            frame_ref="frames/2026/12/10/101500.jpg",
+            captured_at=self.captured_at,
             status=JobStatus.RUNNING,
+            started_at=self.captured_at,
         )
 
     def refine(self, drop=(), **changes):
@@ -792,6 +840,17 @@ class RefineInferenceTest(TestCase):
         self.assertEqual(self.job.durations_ms["ai_http"], 158)
         self.assertIn("total", self.job.durations_ms)
         self.assertFalse(Alert.objects.exists())
+
+    def test_frame_from_job_row(self):
+        # 결과의 사진 경로·촬영 시각 = 요청 행 값 (원천 요청 본문을 다시 읽지 않음)
+        InspectionJob.objects.filter(pk=self.job.pk).update(
+            frame_ref="frames/2026/12/10/101502.jpg",
+            captured_at=self.captured_at + timedelta(seconds=2),
+        )
+        self.job.refresh_from_db()
+        event = self.refine()
+        self.assertEqual(event.frame_ref, "frames/2026/12/10/101502.jpg")
+        self.assertEqual(event.captured_at, self.captured_at + timedelta(seconds=2))
 
     def test_sure_box_is_ng_and_weak_box_dropped(self):
         event = self.refine(
@@ -939,7 +998,10 @@ class InspectionHistoryAPITest(APITestCase):
             device=cls.camera,
             request_key=uuid.uuid4(),
             scheduled_at=scheduled_at,
+            frame_ref=f"frames/2026/12/{day:02d}/{hour:02d}{minute:02d}00.jpg",
+            captured_at=scheduled_at,
             status=status,
+            started_at=None if status == JobStatus.PENDING else scheduled_at,
             **extra,
         )
         if decision:
@@ -1101,7 +1163,10 @@ class ReviewAPITest(APITestCase):
             device=cls.camera,
             request_key=uuid.uuid4(),
             scheduled_at=scheduled_at,
+            frame_ref=f"frames/2026/12/10/10{minute}00.jpg",
+            captured_at=scheduled_at,
             status=JobStatus.SUCCESS,
+            started_at=scheduled_at,
         )
         return InferenceEvent.objects.create(
             job=job,
@@ -1236,7 +1301,10 @@ class CorrectionAPITest(APITestCase):
             device=cls.camera,
             request_key=uuid.uuid4(),
             scheduled_at=scheduled_at,
+            frame_ref=f"frames/2026/12/10/10{minute}00.jpg",
+            captured_at=scheduled_at,
             status=status,
+            started_at=None if status == JobStatus.PENDING else scheduled_at,
         )
         if decision:
             InferenceEvent.objects.create(
@@ -1410,7 +1478,10 @@ class LiveStateTest(APITestCase):
             device=cls.camera,
             request_key=uuid.uuid4(),
             scheduled_at=scheduled_at,
+            frame_ref=f"frames/2026/12/{day:02d}/{hour:02d}{minute:02d}00.jpg",
+            captured_at=scheduled_at,
             status=status,
+            started_at=None if status == JobStatus.PENDING else scheduled_at,
             durations_ms=durations,
         )
         if decision:

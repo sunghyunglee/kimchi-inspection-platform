@@ -16,7 +16,6 @@ from django.db.models import Avg, Count, F, FloatField, OuterRef, Prefetch, Q, S
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast, Coalesce, ExtractHour
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
@@ -109,15 +108,13 @@ def stop_session(user, end_note=""):
 
 
 @dataclass
-class JobRequest:
+class JobCreateResult:
     """
     PL-01 결과. 요청을 만들지 않았으면 job은 None이고 skip_reason에 이유
-    frame_ref·captured_at은 PL-02 요청 본문에 그대로 씀
+    고른 사진 경로·촬영 시각은 요청 행(job.frame_ref, job.captured_at)에 저장됨
     """
 
     job: InspectionJob | None = None
-    frame_ref: str = ""
-    captured_at: datetime | None = None
     skip_reason: str = ""
 
 
@@ -170,21 +167,22 @@ def create_inspection_job(now=None):
     PL-01 요청 생성: 가동 중 세션 + 사용 중 검사 카메라 + 새 회차 사진이 있을 때만
     카메라 최종 수신 시각 갱신, 검사 공백 경보 해소, 요청 INSERT를 한 트랜잭션으로
     last_seen_at은 수신 시각(화면·경보용)으로만 쓰고 사진 고르는 기준으로는 쓰지 않음
+    고른 사진 경로·촬영 시각은 요청 행에 저장 → PL-02는 요청 id만으로 다시 실행 가능
     """
     now = now or timezone.now()
     session = get_running_session()
     if session is None:
-        return JobRequest(skip_reason="가동 중인 검사가 없습니다.")
+        return JobCreateResult(skip_reason="가동 중인 검사가 없습니다.")
     camera = Device.objects.filter(
         device_role=DeviceRole.INSPECTION, is_active=True
     ).first()
     if camera is None:
         logger.warning("사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)")
-        return JobRequest(skip_reason="사용 중인 검사 카메라가 없습니다.")
+        return JobCreateResult(skip_reason="사용 중인 검사 카메라가 없습니다.")
     frame = find_latest_frame(since=next_round_start(session), now=now)
     if frame is None:
         # BR-15: 라인 정지·검사 공백 구간은 요청도 실패도 만들지 않음
-        return JobRequest(skip_reason="새 사진이 없습니다.")
+        return JobCreateResult(skip_reason="새 사진이 없습니다.")
 
     path, captured_at = frame
     scheduled_at = captured_at.replace(second=0, microsecond=0)
@@ -199,8 +197,10 @@ def create_inspection_job(now=None):
             ).first()
             if gap:
                 # BR-07: 사진 1장이 다시 들어오면 검사 공백 경보 자동 해소
+                # 공백 끝 = 그 사진 촬영 시각, 해소 시각 = 처리한 시각
+                # 경보가 열리기 전에 찍힌 사진이면 공백 시작으로 (CK-14, U-04와 같은 규칙)
                 gap.status = AlertStatus.RESOLVED
-                gap.gap_ended_at = now
+                gap.gap_ended_at = max(captured_at, gap.gap_started_at)
                 gap.resolved_at = now
                 gap.save(
                     update_fields=[
@@ -215,36 +215,36 @@ def create_inspection_job(now=None):
                 device=camera,
                 request_key=make_request_key(session.id, scheduled_at),
                 scheduled_at=scheduled_at,
+                frame_ref=path.relative_to(settings.MEDIA_ROOT).as_posix(),
+                captured_at=captured_at,
             )
             transaction.on_commit(lambda: broadcast_device_status(camera))
             if gap:
                 transaction.on_commit(lambda: broadcast_alert_resolved(gap))
     except IntegrityError:
         # 같은 회차를 이미 만듦 (TC-05), 카메라 갱신도 함께 취소됨
-        return JobRequest(skip_reason="같은 회차 요청이 이미 있습니다.")
+        return JobCreateResult(skip_reason="같은 회차 요청이 이미 있습니다.")
 
-    return JobRequest(
-        job=job,
-        frame_ref=path.relative_to(settings.MEDIA_ROOT).as_posix(),
-        captured_at=captured_at,
-    )
+    return JobCreateResult(job=job)
 
 
-def run_inference(job_id, frame_ref, captured_at):
+def run_inference(job_id):
     """
     PL-02 AI 호출 · 원천 저장 (트랜잭션 밖에서 호출)
+    요청 id만 받고 사진 경로·촬영 시각·카메라는 요청 행에서 읽음
     시도마다 원천 1줄을 바로 커밋하고, 4번 모두 실패하면 요청을 FAILED로 닫음
     HTTP 200을 받으면 그 원천으로 정제(PL-03)까지 하고 검사 결과를 돌려줌
     """
+    now = timezone.now()
     # 같은 작업이 두 번 전달돼도 한 번만 실행 (조건부 UPDATE)
     started = InspectionJob.objects.filter(id=job_id, status=JobStatus.PENDING).update(
-        status=JobStatus.RUNNING, updated_at=timezone.now()
+        status=JobStatus.RUNNING, started_at=now, updated_at=now
     )
     if not started:
         return None
     job = InspectionJob.objects.select_related("device").get(id=job_id)
 
-    frame_path = settings.MEDIA_ROOT / frame_ref
+    frame_path = settings.MEDIA_ROOT / job.frame_ref
     if not frame_path.is_file():
         fail_job(job, "frame not found")
         return None
@@ -252,8 +252,8 @@ def run_inference(job_id, frame_ref, captured_at):
     form_fields = {
         "request_key": str(job.request_key),
         "device_code": job.device.device_code,
-        "frame_ref": frame_ref,
-        "captured_at": captured_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "frame_ref": job.frame_ref,
+        "captured_at": job.captured_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     errors = []
     max_attempts = settings.AI_MAX_RETRY + 1
@@ -320,14 +320,14 @@ def refine_inference(job, raw_log):
             event = InferenceEvent.objects.create(
                 job=job,
                 ai_model=ai_model,
-                frame_ref=raw_log.request_payload["frame_ref"],
+                frame_ref=job.frame_ref,
                 predicted_label=payload["predicted_label"],
                 max_confidence=payload.get("max_confidence"),
                 decision=decision,
                 rule_version=settings.RULE_VERSION,
                 detect_count=len(detections),
                 reasons=reasons,
-                captured_at=parse_datetime(raw_log.request_payload["captured_at"]),
+                captured_at=job.captured_at,
             )
             DetectionResult.objects.bulk_create(
                 [
