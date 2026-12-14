@@ -1,4 +1,5 @@
 import logging
+import math
 import time
 import uuid
 from collections import Counter
@@ -634,7 +635,8 @@ def inspection_history():
 
 def inspection_detail_history():
     """
-    검사 이력 상세: 이물 목록과 정정 이력(오래된 순)까지 함께 읽음
+    검사 이력 상세: 이물 목록, 정정 이력(오래된 순), AI 호출 시도(시도 번호 순, G4)까지 함께 읽음
+    시도는 원천 응답 로그에서 번호 · 상태 · 시각만 쓰므로 요청 · 응답 본문은 읽지 않음
     """
     return inspection_history().prefetch_related(
         Prefetch(
@@ -646,6 +648,12 @@ def inspection_detail_history():
             queryset=DecisionCorrection.objects.select_related("corrected_by").order_by(
                 "corrected_at", "id"
             ),
+        ),
+        Prefetch(
+            "raw_logs",
+            queryset=RawInferenceLog.objects.defer(
+                "request_payload", "response_payload"
+            ).order_by("attempt_no"),
         ),
     )
 
@@ -776,6 +784,19 @@ def create_correction(user, job, after_decision, correction_reason):
     return correction
 
 
+def correction_list(day=None):
+    """
+    그날 판정 정정 이력 (SCR-05-E06, G2): 한국시간 정정 시각 날짜, 최근 정정 순
+    day가 없으면 오늘. 같은 결과를 두 번 정정하면 2줄 (KPI-15 정정 건수와 같은 기준)
+    """
+    day = day or timezone.localdate()
+    return (
+        DecisionCorrection.objects.filter(corrected_at__date=day)
+        .select_related("corrected_by", "inference_event")
+        .order_by("-corrected_at", "-id")
+    )
+
+
 def broadcast_correction_created(correction):
     broadcast(
         "correction.created",
@@ -826,8 +847,9 @@ def build_live_state(now=None):
 
 def today_kpi(now):
     """
-    오늘 KPI (05 문서 KPI-01~09, KPI-16): Mart가 아니라 정제 테이블에서 바로 계산
-    날짜 기준은 한국시간, 결과는 촬영 시각(captured_at), 요청은 회차시각(scheduled_at) (BR-13)
+    오늘 KPI (05 문서 KPI-01~09, KPI-13~16): Mart가 아니라 정제 테이블에서 바로 계산
+    날짜 기준은 한국시간, 결과는 촬영 시각(captured_at), 요청은 회차시각(scheduled_at),
+    검사 공백은 공백 시작(gap_started_at) (BR-13), 정정은 정정 시각(corrected_at, 정정 목록과 같음)
     분모가 0인 비율은 N/A(None)
     """
     today = timezone.localdate(now)
@@ -847,6 +869,15 @@ def today_kpi(now):
         ),
         failed=Count("id", filter=Q(status=JobStatus.FAILED)),
         avg_ai_ms=Avg(Cast(KT("durations_ms__ai_http"), FloatField())),
+    )
+    # KPI-14: 최종 판정은 검사 이력과 같은 계산 (BR-23). 재검수 전 판정불가는 분모에서 빠짐
+    finals = (
+        InspectionJob.objects.filter(event__captured_at__date=today)
+        .annotate(**final_decision_fields("event"))
+        .aggregate(
+            ok=Count("id", filter=Q(final_decision=Decision.OK)),
+            ng=Count("id", filter=Q(final_decision=Decision.NG)),
+        )
     )
     hourly = (
         events.annotate(hour=ExtractHour("captured_at"))
@@ -871,8 +902,29 @@ def today_kpi(now):
         "gap_open": Alert.objects.filter(
             alert_type=AlertType.INSPECTION_GAP, status=AlertStatus.OPEN
         ).exists(),
+        "gap_minutes": gap_minutes(today, now),
+        "final_ok": finals["ok"],
+        "final_ng": finals["ng"],
+        "final_defect_rate": percent(finals["ng"], finals["ok"] + finals["ng"]),
+        "correction_count": correction_list(today).count(),
         "hourly": list(hourly),
     }
+
+
+def gap_minutes(day, now):
+    """
+    KPI-13 검사 공백 시간: 그날 시작한 검사 공백 경보마다 (공백 끝 − 공백 시작)을 분 단위로 올려 더함
+    (09 문서 3.7 · 10 문서 검증 쿼리와 같은 순서라 일별 집계 mart_daily.gap_minutes에 다시 씀)
+    날짜는 한국시간 공백 시작 기준 (BR-13). 진행 중인 공백(끝이 비어 있음)은 지금까지
+    """
+    gaps = Alert.objects.filter(
+        alert_type=AlertType.INSPECTION_GAP, gap_started_at__date=day
+    ).values_list("gap_started_at", "gap_ended_at")
+    minute = timedelta(minutes=1)
+    return sum(
+        math.ceil(max((ended_at or now) - started_at, timedelta()) / minute)
+        for started_at, ended_at in gaps
+    )
 
 
 def percent(part, whole):
