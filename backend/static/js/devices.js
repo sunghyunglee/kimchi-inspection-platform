@@ -18,7 +18,6 @@ const AUTO_RESOLVE_TEXT = {
 const CHECK_MARK = { ok: "✓", fail: "✗", wait: "…" };
 
 const pageMessage = document.getElementById("pageMessage");
-const clockText = document.getElementById("clockText");
 const lastUpdatedText = document.getElementById("lastUpdated");
 const refreshButton = document.getElementById("refreshButton");
 const modelBadge = document.getElementById("modelBadge");
@@ -393,7 +392,7 @@ function renderReady(list, live) {
     if (!monitor) {
         setCheck("monitor", "fail", "없음");
     } else if (isRecent(monitor.last_seen_at, MONITOR_RECEIVE_SEC)) {
-        setCheck("monitor", "ok", `${monitor.device_code} · ${agoText(monitor.last_seen_at)}`);
+        setCheck("monitor", "ok", `${monitor.device_code} · ${agoText(monitor.last_seen_at, loadedAt)}`);
     } else {
         setCheck("monitor", "fail", `${monitor.device_code} · 영상 없음`);
     }
@@ -454,115 +453,19 @@ function resolveText(alert) {
     return AUTO_RESOLVE_TEXT[alert.alert_type] || "자동";
 }
 
-// ---------- 시간 (한국 시간) ----------
+// ---------- 시간 (한국 시간, 도우미는 timefmt.js) ----------
 
-const KST_FORMAT = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Seoul",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-});
-
-function kstParts(date) {
-    const parts = {};
-    KST_FORMAT.formatToParts(date).forEach(({ type, value }) => {
-        parts[type] = value;
-    });
-    parts.date = `${parts.year}-${parts.month}-${parts.day}`;
-    parts.time = `${parts.hour}:${parts.minute}:${parts.second}`;
-    return parts;
-}
-
-function isToday(value) {
-    return Boolean(value) && kstParts(new Date(value)).date === kstParts(new Date()).date;
-}
-
-// 오늘 = HH:MM:SS, 다른 날 = MM-DD HH:MM:SS, 값 없음 = "-"
-function formatKst(value) {
-    if (!value) {
-        return "-";
-    }
-    const parts = kstParts(new Date(value));
-    return isToday(value) ? parts.time : `${parts.month}-${parts.day} ${parts.time}`;
-}
-
-function formatTime(date) {
-    return kstParts(date).time;
-}
-
-function formatDateTime(value) {
-    if (!value) {
-        return "-";
-    }
-    const parts = kstParts(new Date(value));
-    return `${parts.date} ${parts.hour}:${parts.minute}`;
-}
-
-function secondsSince(value, base = loadedAt) {
-    return Math.max(0, Math.floor((base - new Date(value)) / 1000));
-}
-
-// 60초 미만 "N초 전", 60분 미만 "N분 전", 그 위는 빈 글자 (기준 = 마지막 갱신 시각)
-function agoText(value, base = loadedAt) {
-    if (!value || !base) {
-        return "";
-    }
-    const seconds = secondsSince(value, base);
-    if (seconds < 60) {
-        return `${seconds}초 전`;
-    }
-    if (seconds < 3600) {
-        return `${Math.floor(seconds / 60)}분 전`;
-    }
-    return "";
-}
-
-function formatAgo(value, base = loadedAt) {
-    const text = agoText(value, base);
-    return text ? `(${text})` : "";
-}
-
-// 최근 값: "07:50:08 (2초 전)", 값이 없으면 empty
+// 최근 값: "07:50:08 (2초 전)", 값이 없으면 empty (상대 시간 기준 = 마지막 갱신 시각)
 function formatRecent(value, empty = "-") {
     if (!value) {
         return empty;
     }
-    const ago = formatAgo(value);
+    const ago = formatAgo(value, loadedAt);
     return ago ? `${formatKst(value)} ${ago}` : formatKst(value);
 }
 
 function isRecent(value, seconds) {
-    return Boolean(value) && Boolean(loadedAt) && secondsSince(value) <= seconds;
-}
-
-// 공백 구간: "13:02 ~ 13:08 (6분)" · "13:02 ~ 진행 중" · "-" (시작과 끝 날짜가 다르면 시작에 MM-DD)
-function formatGap(start, end) {
-    if (!start) {
-        return "-";
-    }
-    const from = kstParts(new Date(start));
-    const to = kstParts(end ? new Date(end) : new Date());
-    const fromText = `${from.date === to.date ? "" : `${from.month}-${from.day} `}${from.hour}:${from.minute}`;
-    if (!end) {
-        return `${fromText} ~ 진행 중`;
-    }
-    const minutes = Math.round((new Date(end) - new Date(start)) / 60000);
-    const length = minutes < 1 ? "1분 미만" : `${minutes}분`;
-    return `${fromText} ~ ${to.hour}:${to.minute} (${length})`;
-}
-
-function startClock() {
-    tickClock();
-    setInterval(tickClock, 1000); // 시계만 움직임 (API 호출 없음)
-}
-
-function tickClock() {
-    const parts = kstParts(new Date());
-    clockText.textContent = `현재 시간 ${parts.date} ${parts.time}`;
+    return Boolean(value) && Boolean(loadedAt) && secondsSince(value, loadedAt) <= seconds;
 }
 
 // ---------- 공통 도우미 ----------

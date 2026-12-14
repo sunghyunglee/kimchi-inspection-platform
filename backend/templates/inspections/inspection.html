@@ -1,16 +1,173 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}검사 시스템 · 김치 배추 이물 검사 시스템{% endblock %}
 
 {% block header %}{% include "includes/app_header.html" %}{% endblock %}
 
 {% block content %}
-<section class="panel">
-    <h2>검사 시스템</h2>
-    <p class="muted">실시간 · 검사 이력 · 재검수 화면은 각 화면 단계에서 채웁니다.</p>
+{# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김) #}
+<!-- SCR-02-E01 탭 메뉴 (검사 이력 · 재검수는 SCR-03 · SCR-04 단계에서 링크로) -->
+<nav class="tab-menu" aria-label="검사 시스템">
+    <a class="tab is-current" href="/inspection/" aria-current="page">실시간</a>
+    <span class="tab" aria-disabled="true" title="검사 이력 화면은 다음 단계(SCR-03)에서 열립니다">검사 이력</span>
+    <span class="tab" aria-disabled="true" title="재검수 화면은 다음 단계(SCR-04)에서 열립니다">재검수 <span id="reviewWaitingCount" class="tab-count" hidden></span></span>
+</nav>
+
+<!-- SCR-02-E02 상단 정보 (사용자 이름 · 로그아웃은 공통 헤더) -->
+<section class="page-bar">
+    <h2>실시간</h2>
+    <span id="modelBadge" class="badge">사용 중 모델 확인 중</span>
+    <span id="refreshState" class="muted refresh-state"></span>
+    <span id="clockText" class="muted"></span>
 </section>
+<p id="pageMessage" class="form-message" role="status"></p>
+
+<!-- SCR-02-E03 검사 공백 경보 띠 -->
+<section id="gapBanner" class="gap-banner" role="alert" hidden>
+    <div>
+        <strong>검사 공백 경보 · 검사 카메라를 확인하세요</strong>
+        <p id="gapBannerText"></p>
+    </div>
+    <p id="gapBannerMeta" class="muted"></p>
+</section>
+
+<div class="live-layout">
+    <div class="live-status">
+        <!-- SCR-02-E04 검사 상태 · SCR-02-E05 검사 시작 / 종료 -->
+        <section id="statusPanel" class="panel">
+            <div class="panel-head">
+                <h2>검사 상태</h2>
+                <p class="muted panel-hint">라인 1 · 카메라 2</p>
+            </div>
+            <div id="sessionCard" class="session-card">
+                <div class="session-title">
+                    <strong id="sessionTitle">확인 중</strong>
+                    <span id="sessionBadge" class="status-badge" hidden></span>
+                </div>
+                <p id="sessionMeta" class="muted" hidden></p>
+                <p id="inspectionCamLine" class="cam-line">검사 -</p>
+                <p id="monitorCamLine" class="cam-line">감시 -</p>
+                <dl class="mini-kpi">
+                    <div><dt>오늘 검사</dt><dd id="todayTotal">-</dd></div>
+                    <div><dt>최근 30분 불량률</dt><dd id="defectRate30m">-</dd></div>
+                </dl>
+                <button type="button" id="sessionButton" class="btn-primary" disabled>확인 중…</button>
+                <div id="stopPanel" class="stop-panel" hidden>
+                    <label for="endNote">특이사항 (비워도 됨)</label>
+                    <textarea id="endNote" name="end_note" rows="3" placeholder="검사 공백·검사 실패 원인과 조치, 검사 못 한 배추의 육안 확인 결과"></textarea>
+                    <p id="endNoteError" class="field-error" data-error-for="end_note"></p>
+                    <div class="stop-actions">
+                        <button type="button" id="stopConfirmButton" class="btn-primary">종료 확정</button>
+                        <button type="button" id="stopCancelButton" class="btn-ghost">취소</button>
+                    </div>
+                </div>
+            </div>
+            <dl id="lineInfo" class="info-list">
+                <dt>검사 카메라</dt><dd id="lineInspection">-</dd>
+                <dt>감시 카메라</dt><dd id="lineMonitor">-</dd>
+                <dt>오늘 공백</dt><dd id="lineGap">-</dd>
+            </dl>
+            <p class="muted table-note">라인 1개를 카메라 2대로 봅니다. 감시 카메라에 흐름이 있는데 검사 사진이 오래 없으면 검사 공백 경보가 뜹니다. 검사 시작·종료는 이 화면에서 하고, 동시에 가동은 1개만 됩니다.</p>
+        </section>
+    </div>
+
+    <div class="live-judge">
+        <!-- SCR-02-E06 판정 프레임 · E07 판정 상세 · E08 최근 판정 목록 -->
+        <section id="judgePanel" class="panel">
+            <div class="panel-head">
+                <h2>실시간 판정</h2>
+                <p class="muted panel-hint">매 분 정각 1건 · 행을 누르면 상세</p>
+            </div>
+            <div class="judge-top">
+                <figure id="frameBox" class="frame-box">
+                    <div class="frame-stage">
+                        <img id="frameImage" alt="판정 사진" hidden>
+                        <div id="frameOverlay" class="frame-overlay"></div>
+                    </div>
+                    <div id="frameEmpty" class="frame-empty">불러오는 중…</div>
+                    <figcaption id="frameCaption" class="muted"></figcaption>
+                </figure>
+                <div id="detailBox" class="detail-box">
+                    <div class="detail-head">
+                        <span id="detailDecision" class="decision-badge" hidden></span>
+                        <strong id="detailTitle">-</strong>
+                        <span id="detailFinal" class="muted"></span>
+                        <button type="button" id="latestButton" class="btn-ghost btn-small" hidden>최신으로</button>
+                    </div>
+                    <p id="detailSub" class="muted"></p>
+                    <dl id="detailInfo" class="info-list">
+                        <dt>예측</dt><dd id="detailPredicted">-</dd>
+                        <dt>이물</dt><dd id="detailObjects">-</dd>
+                        <dt>판정 근거</dt><dd id="detailReasons">-</dd>
+                        <dt>모델·규칙</dt><dd id="detailModel">-</dd>
+                        <dt>요청키</dt><dd id="detailRequestKey">-</dd>
+                        <dt>원본 프레임</dt><dd id="detailFrameRef">-</dd>
+                        <dt>저장 시각</dt><dd id="detailRecordedAt">-</dd>
+                        <dt>재검수·정정</dt><dd id="detailReview">-</dd>
+                    </dl>
+                    <p id="detailFailure" class="detail-failure" hidden></p>
+                </div>
+            </div>
+            <div class="table-wrap">
+                <table id="recentTable" class="data-table recent-table">
+                    <thead>
+                        <tr>
+                            <th>시각</th>
+                            <th>판정</th>
+                            <th>최고 신뢰도</th>
+                            <th>이물</th>
+                        </tr>
+                    </thead>
+                    <tbody id="recentTableBody">
+                        <tr><td colspan="4" class="table-empty">불러오는 중…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <div class="live-alerts">
+        <!-- SCR-02-E09 경보 (작업자 화면에는 수동 해소 버튼 없음) -->
+        <section id="alertsPanel" class="panel">
+            <div class="panel-head">
+                <h2>경보</h2>
+                <span id="openAlertCount" class="muted">-</span>
+            </div>
+            <ul id="openAlertList" class="alert-list"></ul>
+            <ul id="resolvedAlertList" class="alert-list is-resolved"></ul>
+            <p id="alertSummary" class="muted table-note">-</p>
+        </section>
+    </div>
+
+    <!-- SCR-02-E10 오늘 KPI (AI 판정 기준, 정제 테이블에서 바로 계산) -->
+    <section class="live-kpi panel">
+        <div class="panel-head">
+            <h2>오늘 KPI</h2>
+            <span id="kpiDate" class="muted">-</span>
+        </div>
+        <div class="kpi-body">
+            <div class="kpi-grid">
+                <div class="kpi-cell" data-kpi="total"><span class="kpi-label">오늘 검사 수</span><strong class="kpi-value">-</strong><span class="kpi-unit">건 (결과)</span></div>
+                <div class="kpi-cell" data-kpi="ok"><span class="kpi-label">OK</span><strong class="kpi-value">-</strong><span class="kpi-unit">건 (AI)</span></div>
+                <div class="kpi-cell" data-kpi="ng"><span class="kpi-label">NG</span><strong class="kpi-value">-</strong><span class="kpi-unit">건 (AI)</span></div>
+                <div class="kpi-cell" data-kpi="unknown"><span class="kpi-label">UNKNOWN</span><strong class="kpi-value">-</strong><span class="kpi-unit">건 (AI)</span></div>
+                <div class="kpi-cell" data-kpi="review_waiting"><span class="kpi-label">재검수 대기</span><strong class="kpi-value">-</strong><span class="kpi-unit">건</span></div>
+                <div class="kpi-cell" data-kpi="defect_rate"><span class="kpi-label">불량률 (AI)</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+                <div class="kpi-cell" data-kpi="unknown_rate"><span class="kpi-label">판정불가율</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+                <div class="kpi-cell" data-kpi="failure_rate"><span class="kpi-label">작업 실패율</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+                <div class="kpi-cell" data-kpi="avg_ai_ms"><span class="kpi-label">평균 AI 응답</span><strong class="kpi-value">-</strong><span class="kpi-unit">ms</span></div>
+                <div class="kpi-cell" data-kpi="defect_rate_30m"><span class="kpi-label">최근 30분 불량률</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+            </div>
+            <div class="hourly-box">
+                <p class="muted hourly-title">시간대별 판정 건수 (OK · UNKNOWN · NG 누적 막대)</p>
+                <div id="hourlyChart" class="hourly-chart"><p class="muted">-</p></div>
+            </div>
+        </div>
+    </section>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>loadCurrentUser();</script>
+<script src="{% static 'js/inspection.js' %}"></script>
 {% endblock %}

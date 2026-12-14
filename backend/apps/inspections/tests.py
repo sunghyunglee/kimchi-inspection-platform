@@ -304,13 +304,36 @@ class DecisionCorrectionConstraintTest(InspectionResultTestData):
 
 
 class PageShellTest(TestCase):
-    """로그인 뒤 이동할 화면 껍데기 (역할 확인은 api.js loadCurrentUser가 함)."""
+    """로그인 뒤 이동할 화면 (역할 확인은 api.js loadCurrentUser가 함)."""
 
     def test_inspection_page(self):
+        # SCR-02 작업자 메인: 화면은 토큰 없이 열리고, 값은 inspection.js가 실시간 현황 API로 채움
         response = self.client.get(reverse("inspection-page"))
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "inspections/inspection.html")
-        self.assertContains(response, "loadCurrentUser()")
+        for element_id in [
+            "reviewWaitingCount",
+            "modelBadge",
+            "refreshState",
+            "gapBanner",
+            "sessionButton",
+            "stopPanel",
+            "frameImage",
+            "detailBox",
+            "recentTableBody",
+            "openAlertList",
+            "resolvedAlertList",
+            "hourlyChart",
+        ]:
+            self.assertContains(response, f'id="{element_id}"')
+        self.assertContains(response, "js/timefmt.js")
+        self.assertContains(response, "js/inspection.js")
+
+    def test_inspection_page_elements_do_not_use_data_role(self):
+        # api.js loadCurrentUser가 [data-role] 요소를 역할에 따라 숨김
+        response = self.client.get(reverse("inspection-page"))
+        content = response.content.decode().split("</header>", 1)[1]
+        self.assertNotIn("data-role", content)
 
     def test_dashboard_page(self):
         response = self.client.get(reverse("dashboard-page"))
