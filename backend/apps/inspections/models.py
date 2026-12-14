@@ -26,6 +26,16 @@ class ReviewDecision(models.TextChoices):
     NG = "NG", "불량"
 
 
+class FinalSource(models.TextChoices):
+    """
+    최종 판정을 정한 출처 (BR-23 순서). 컬럼이 아니라 조회할 때 계산하는 값
+    """
+
+    CORRECTION = "CORRECTION", "판정 정정"
+    REVIEW = "REVIEW", "육안 재검수"
+    AI = "AI", "AI 판정"
+
+
 class InspectionSession(models.Model):
     """
     검사 가동 세션

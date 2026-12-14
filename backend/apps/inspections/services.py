@@ -12,7 +12,21 @@ from apps.common.realtime import broadcast
 from apps.devices.models import Device, DeviceRole
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Avg, Count, F, FloatField, OuterRef, Prefetch, Q, Subquery
+from django.db.models import (
+    Avg,
+    Case,
+    CharField,
+    Count,
+    Exists,
+    F,
+    FloatField,
+    OuterRef,
+    Prefetch,
+    Q,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast, Coalesce, ExtractHour
 from django.utils import timezone
@@ -23,6 +37,7 @@ from .models import (
     Decision,
     DecisionCorrection,
     DetectionResult,
+    FinalSource,
     InferenceEvent,
     InspectionJob,
     InspectionSession,
@@ -573,26 +588,46 @@ def broadcast_session_changed(session):
     )
 
 
+def final_decision_fields(event):
+    """
+    최종 판정(BR-23) = 가장 최근 정정 → 재검수 → AI 판정. 저장하지 않고 조회할 때 계산
+    final_source = 최종 판정을 정한 출처 CORRECTION · REVIEW · AI (G7)
+    event = 조회하는 표에서 검사 결과까지 가는 경로 (검사 요청은 "event", 재검수는 "inference_event")
+    결과가 없는 검사 실패 줄은 둘 다 None
+    """
+    corrections = DecisionCorrection.objects.filter(
+        inference_event=OuterRef(f"{event}__id")
+    )
+    latest_correction = corrections.order_by("-corrected_at", "-id").values(
+        "after_decision"
+    )[:1]
+    review_decision = f"{event}__review__review_decision"
+    return {
+        "final_decision": Coalesce(
+            Subquery(latest_correction), F(review_decision), F(f"{event}__decision")
+        ),
+        "final_source": Case(
+            When(Exists(corrections), then=Value(FinalSource.CORRECTION)),
+            When(
+                Q(**{f"{review_decision}__isnull": False}),
+                then=Value(FinalSource.REVIEW),
+            ),
+            When(Q(**{f"{event}__isnull": False}), then=Value(FinalSource.AI)),
+            default=None,
+            output_field=CharField(),
+        ),
+    }
+
+
 def inspection_history():
     """
     검사 이력 (SCR-03-1): 결과가 있는 요청(SUCCESS)과 검사 실패(FAILED)를 최근 순으로 섞음
-    최종 판정(BR-23) = 가장 최근 정정 → 재검수 → AI 판정. 저장하지 않고 조회할 때 계산
+    행마다 최종 판정과 그 출처 (final_decision_fields)
     """
-    latest_correction = (
-        DecisionCorrection.objects.filter(inference_event=OuterRef("event__id"))
-        .order_by("-corrected_at", "-id")
-        .values("after_decision")[:1]
-    )
     return (
         InspectionJob.objects.filter(status__in=[JobStatus.SUCCESS, JobStatus.FAILED])
         .select_related("device", "event__ai_model", "event__review__reviewer")
-        .annotate(
-            final_decision=Coalesce(
-                Subquery(latest_correction),
-                F("event__review__review_decision"),
-                F("event__decision"),
-            )
-        )
+        .annotate(**final_decision_fields("event"))
         .order_by("-scheduled_at", "-id")
     )
 
@@ -670,6 +705,20 @@ def create_review(user, inference_event, review_decision, note=""):
         # inference_event_id UNIQUE: 같은 결과를 이미 재검수함
         raise AlreadyReviewed()
     return review
+
+
+def review_list(day=None):
+    """
+    그날 재검수 목록 (SCR-04-E08, SCR-05-E06, G1): 한국시간 재검수 시각 날짜, 최근 재검수 순
+    day가 없으면 오늘. 최종 판정은 검사 이력과 같은 계산 (재검수 뒤 정정이 있으면 정정 판정)
+    """
+    day = day or timezone.localdate()
+    return (
+        ManualReview.objects.filter(reviewed_at__date=day)
+        .select_related("reviewer", "inference_event__job__device")
+        .annotate(**final_decision_fields("inference_event"))
+        .order_by("-reviewed_at", "-id")
+    )
 
 
 def broadcast_review_created(review):

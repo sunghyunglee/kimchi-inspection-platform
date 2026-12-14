@@ -77,8 +77,10 @@ class InspectionHistoryQuerySerializer(serializers.Serializer):
 
 class InspectionHistorySerializer(serializers.ModelSerializer):
     """
-    검사 이력 목록 한 줄 (SCR-03-1-E03)
+    검사 이력 목록 한 줄 (SCR-03-1-E03, SCR-04-E02)
     id = 검사 요청 id. 검사 실패(FAILED) 줄은 결과 칸이 비어 있음 (SCR-03-3-E01)
+    final_source = 최종 판정 출처 CORRECTION · REVIEW · AI (G7), reasons = 판정 근거 (G9)
+    live recent 행과 상세도 이 모양을 씀
     """
 
     device_code = serializers.CharField(source="device.device_code", read_only=True)
@@ -90,11 +92,15 @@ class InspectionHistorySerializer(serializers.ModelSerializer):
         source="event.decision", default=None, read_only=True
     )
     final_decision = serializers.CharField(read_only=True)
+    final_source = serializers.CharField(read_only=True)
     max_confidence = serializers.FloatField(
         source="event.max_confidence", default=None, read_only=True
     )
     detect_count = serializers.IntegerField(
         source="event.detect_count", default=None, read_only=True
+    )
+    reasons = serializers.JSONField(
+        source="event.reasons", default=None, read_only=True
     )
     model_version = serializers.CharField(
         source="event.ai_model.model_version", default=None, read_only=True
@@ -111,8 +117,10 @@ class InspectionHistorySerializer(serializers.ModelSerializer):
             "captured_at",
             "decision",
             "final_decision",
+            "final_source",
             "max_confidence",
             "detect_count",
+            "reasons",
             "model_version",
             "error_message",
         ]
@@ -175,9 +183,6 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
     predicted_label = serializers.CharField(
         source="event.predicted_label", default=None, read_only=True
     )
-    reasons = serializers.JSONField(
-        source="event.reasons", default=None, read_only=True
-    )
     rule_version = serializers.CharField(
         source="event.rule_version", default=None, read_only=True
     )
@@ -197,7 +202,6 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
             "request_key",
             "frame_ref",
             "predicted_label",
-            "reasons",
             "rule_version",
             "recorded_at",
             "detections",
@@ -205,6 +209,49 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
             "corrections",
             "retry_count",
             "finished_at",
+        ]
+        read_only_fields = fields
+
+
+class ReviewListQuerySerializer(serializers.Serializer):
+    """
+    재검수 목록 날짜 (?date=YYYY-MM-DD). 없으면 오늘 (한국시간)
+    """
+
+    date = serializers.DateField(required=False)
+
+
+class ReviewListSerializer(serializers.ModelSerializer):
+    """
+    그날 재검수 목록 한 줄 (SCR-04-E08, SCR-05-E06, G1)
+    job_id = 검사 요청 id (상세 · 정정 주소), event_id = 검사 결과 id
+    final_decision = 지금 최종 판정 (재검수 뒤 정정이 있으면 정정 판정)
+    """
+
+    job_id = serializers.IntegerField(source="inference_event.job_id", read_only=True)
+    event_id = serializers.IntegerField(source="inference_event_id", read_only=True)
+    captured_at = serializers.DateTimeField(
+        source="inference_event.captured_at", read_only=True
+    )
+    device_code = serializers.CharField(
+        source="inference_event.job.device.device_code", read_only=True
+    )
+    reviewer_name = serializers.CharField(source="reviewer.full_name", read_only=True)
+    final_decision = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = ManualReview
+        fields = [
+            "id",
+            "job_id",
+            "event_id",
+            "captured_at",
+            "device_code",
+            "review_decision",
+            "note",
+            "reviewer_name",
+            "reviewed_at",
+            "final_decision",
         ]
         read_only_fields = fields
 

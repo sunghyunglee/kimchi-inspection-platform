@@ -17,6 +17,8 @@ from .serializers import (
     LiveStateSerializer,
     ManualReviewSerializer,
     ReviewCreateSerializer,
+    ReviewListQuerySerializer,
+    ReviewListSerializer,
     SessionStopSerializer,
 )
 
@@ -123,14 +125,24 @@ class InspectionViewSet(
         )
 
 
-class ReviewViewSet(viewsets.GenericViewSet):
+class ReviewViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     """
-    육안 재검수 API (SCR-02·SCR-04, 작업자·관리자)
+    육안 재검수 API (SCR-02·SCR-04·SCR-05, 작업자·관리자)
+    - GET /api/v1/reviews/?date=YYYY-MM-DD : 그날 재검수 목록 (date 없으면 오늘, 최근 순)
     - POST /api/v1/reviews/ : U-03 재검수 저장 (판정불가 결과 1건당 1번)
     """
 
-    serializer_class = ReviewCreateSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        query = ReviewListQuerySerializer(data=self.request.query_params)
+        query.is_valid(raise_exception=True)
+        return services.review_list(query.validated_data.get("date"))
+
+    def get_serializer_class(self):
+        if self.action == "list":
+            return ReviewListSerializer
+        return ReviewCreateSerializer
 
     def create(self, request):
         serializer = self.get_serializer(data=request.data)
