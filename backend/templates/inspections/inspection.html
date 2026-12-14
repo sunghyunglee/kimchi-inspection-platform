@@ -7,10 +7,10 @@
 
 {% block content %}
 {# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김) #}
-<!-- SCR-02-E01 탭 메뉴 (검사 이력 · 재검수는 SCR-03 · SCR-04 단계에서 링크로) -->
+<!-- SCR-02-E01 탭 메뉴 (재검수는 SCR-04 단계에서 링크로) -->
 <nav class="tab-menu" aria-label="검사 시스템">
     <a class="tab is-current" href="/inspection/" aria-current="page">실시간</a>
-    <span class="tab" aria-disabled="true" title="검사 이력 화면은 다음 단계(SCR-03)에서 열립니다">검사 이력</span>
+    <a class="tab" href="/inspection/history/">검사 이력</a>
     <span class="tab" aria-disabled="true" title="재검수 화면은 다음 단계(SCR-04)에서 열립니다">재검수 <span id="reviewWaitingCount" class="tab-count" hidden></span></span>
 </nav>
 
@@ -169,5 +169,7 @@
 {% endblock %}
 
 {% block scripts %}
+<!-- 판정 배지 · 판정 근거 글자 · 이물 박스 (SCR-03 검사 이력과 공통) -->
+<script src="{% static 'js/judgment.js' %}"></script>
 <script src="{% static 'js/inspection.js' %}"></script>
 {% endblock %}

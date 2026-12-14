@@ -32,6 +32,16 @@ class InspectionPageView(TemplateView):
     template_name = "inspections/inspection.html"
 
 
+class HistoryPageView(TemplateView):
+    """
+    SCR-03 검사 이력 · 판정 정정 · 검사 실패 상세 (/inspection/history/)
+    세 화면을 한 주소에서 왼쪽 목록 · 오른쪽 상세 · 정정 모달로 보임
+    화면 틀만 내려주고, 값은 history.js가 검사 이력 API로 채움 (정정 버튼은 관리자만)
+    """
+
+    template_name = "inspections/history.html"
+
+
 class DashboardPageView(TemplateView):
     """
     SCR-05 관리자 대시보드 (/dashboard/)
