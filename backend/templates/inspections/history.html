@@ -7,11 +7,11 @@
 
 {% block content %}
 {# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김), 정정 버튼은 history.js가 me.role로 보임 #}
-<!-- SCR-03-1-E01 탭 메뉴 (재검수는 SCR-04 단계에서 링크로, 이 화면은 실시간 현황을 부르지 않아 재검수 숫자 없음) -->
+<!-- SCR-03-1-E01 탭 메뉴 (이 화면은 실시간 현황을 부르지 않아 재검수 숫자 없음) -->
 <nav class="tab-menu" aria-label="검사 시스템">
     <a class="tab" href="/inspection/">실시간</a>
     <a class="tab is-current" href="/inspection/history/" aria-current="page">검사 이력</a>
-    <span class="tab" aria-disabled="true" title="재검수 화면은 다음 단계(SCR-04)에서 열립니다">재검수</span>
+    <a class="tab" href="/inspection/reviews/">재검수</a>
 </nav>
 
 <!-- 머리 줄: 현재 시간 + 마지막 조회 (자동 갱신 없음, 모델 배지는 SCR-05 · 실시간 연결 배지는 WebSocket 단계) -->

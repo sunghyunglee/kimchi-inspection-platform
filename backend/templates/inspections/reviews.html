@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}재검수 · 김치 배추 이물 검사 시스템{% endblock %}
+
+{% block header %}{% include "includes/app_header.html" %}{% endblock %}
+
+{% block content %}
+{# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김), 작업자 · 관리자 화면이 같음 #}
+<!-- SCR-04-E01 탭 메뉴 (재검수 숫자 = 실시간 현황의 재검수 대기 수, 0이면 숨김) -->
+<nav class="tab-menu" aria-label="검사 시스템">
+    <a class="tab" href="/inspection/">실시간</a>
+    <a class="tab" href="/inspection/history/">검사 이력</a>
+    <a class="tab is-current" href="/inspection/reviews/" aria-current="page">재검수 <span id="reviewWaitingCount" class="tab-count" hidden></span></a>
+</nav>
+
+<!-- 머리 줄: 마지막 조회 · 현재 시간 · [새로고침] (자동 갱신 없음, 모델 배지는 SCR-05 · 실시간 연결 배지는 WebSocket 단계) -->
+<section class="page-bar">
+    <h2>재검수</h2>
+    <span id="lastLoaded" class="muted"></span>
+    <span id="clockText" class="muted"></span>
+    <button type="button" id="refreshButton" class="btn-ghost btn-small" disabled>새로고침</button>
+</section>
+<p id="pageMessage" class="form-message" role="status"></p>
+
+<div class="reviews-layout">
+    <div class="review-side">
+        <!-- SCR-04-E02 재검수 대기 목록 (AI 판정 UNKNOWN이고 재검수가 없는 결과, 날짜 없이 전부, 최신순) -->
+        <section id="queuePanel" class="panel">
+            <div class="panel-head">
+                <h3>재검수 대기</h3>
+                <span id="queueSummary" class="muted panel-hint">불러오는 중…</span>
+            </div>
+            <div class="table-wrap">
+                <table id="queueTable" class="data-table history-table">
+                    <thead>
+                        <tr>
+                            <th>촬영 시각</th>
+                            <th>카메라</th>
+                            <th>AI 판정</th>
+                            <th>최고 신뢰도</th>
+                            <th>판정 근거</th>
+                            <th>대기</th>
+                        </tr>
+                    </thead>
+                    <tbody id="queueTableBody">
+                        <tr><td colspan="6" class="table-empty">불러오는 중…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <!-- 한 쪽 50행, 1쪽뿐이면 숨김 (SCR-03과 같은 쪽 버튼) -->
+            <nav id="queuePager" class="pager" aria-label="재검수 대기 쪽" hidden>
+                <span id="queuePagerSummary" class="muted"></span>
+                <div id="queuePagerButtons" class="pager-buttons"></div>
+            </nav>
+            <p id="queueNotice" class="muted rule-note">재검수 대상은 UNKNOWN 결과뿐입니다. 검사 실패(FAILED)는 결과가 없어 대상이 아니고, 작업자가 육안 확인 후 종료 보고에 적습니다. 대기 수는 상단 [재검수] 탭 숫자와 같고, 마감 전에 0건이어야 합니다.</p>
+        </section>
+
+        <!-- SCR-04-E08 오늘 처리한 재검수 (한국 시간 오늘 저장한 재검수, 최근 순, 줄을 누르면 검사 이력 상세) -->
+        <section id="todayPanel" class="panel">
+            <div class="panel-head">
+                <h3>오늘 처리한 재검수</h3>
+                <span id="todaySummary" class="muted panel-hint">불러오는 중…</span>
+            </div>
+            <div class="table-wrap">
+                <table id="todayTable" class="data-table history-table">
+                    <thead>
+                        <tr>
+                            <th>촬영</th>
+                            <th>AI 판정</th>
+                            <th>재검수</th>
+                            <th>비고</th>
+                            <th>재검수자</th>
+                            <th>시각</th>
+                            <th>최종</th>
+                        </tr>
+                    </thead>
+                    <tbody id="todayTableBody">
+                        <tr><td colspan="7" class="table-empty">불러오는 중…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <!-- SCR-04-E03 선택한 결과 사진 · SCR-04-E04 AI 판정 정보 -->
+    <section id="resultPanel" class="panel">
+        <div class="panel-head">
+            <h3 id="resultTitle">선택한 결과</h3>
+            <span id="resultIds" class="muted panel-hint"></span>
+        </div>
+        <p id="resultEmpty" class="muted">불러오는 중…</p>
+        <button type="button" id="resultRetry" class="btn-ghost btn-small" hidden>다시 시도</button>
+        <div id="resultBody" hidden>
+            <figure id="frameBox" class="frame-box">
+                <div class="frame-stage">
+                    <img id="frameImage" alt="재검수할 결과 사진" hidden>
+                    <div id="frameOverlay" class="frame-overlay"></div>
+                </div>
+                <div id="frameEmpty" class="frame-empty">사진 불러오는 중…</div>
+                <figcaption id="frameCaption" class="muted"></figcaption>
+            </figure>
+            <dl id="resultInfo" class="info-list">
+                <dt>AI 판정</dt><dd id="infoDecision">-</dd>
+                <dt>AI 라벨</dt><dd id="infoLabel">-</dd>
+                <dt>최고 신뢰도</dt><dd id="infoConfidence">-</dd>
+                <dt>판정 근거</dt><dd id="infoReasons">-</dd>
+                <dt>규칙 · 모델</dt><dd id="infoRule">-</dd>
+                <dt>이물</dt><dd><ul id="infoObjects" class="info-objects"></ul></dd>
+                <dt>경보</dt><dd id="infoAlert">-</dd>
+            </dl>
+            <p class="muted rule-note">사진은 판단을 돕는 참고 자료입니다. 재검수 판정은 작업자가 라인에서 꺼낸 실제 배추를 눈으로 보고 정합니다.</p>
+        </div>
+    </section>
+
+    <!-- SCR-04-E05~E07 재검수 입력 (작업자 · 관리자 모두, 결과당 1건) -->
+    <section id="inputPanel" class="panel">
+        <h3>재검수 입력</h3>
+        <form id="reviewForm" class="review-form" novalidate>
+            <fieldset id="reviewDecisionField" class="segmented" disabled>
+                <legend>재검수 판정 (필수)</legend>
+                <label><input type="radio" name="review_decision" value="OK"><span>OK</span></label>
+                <label><input type="radio" name="review_decision" value="NG"><span>NG</span></label>
+            </fieldset>
+            <p class="muted review-hint">배추를 확인할 수 없으면 NG로 하고 비고에 사유를 적습니다</p>
+            <p class="field-error" data-error-for="review_decision"></p>
+            <label for="reviewNote">비고 (선택)</label>
+            <textarea id="reviewNote" name="note" rows="3" maxlength="500" disabled placeholder="예: 잎 접힘, 이물 없음"></textarea>
+            <p class="field-error" data-error-for="note"></p>
+            <span class="field-label">재검수자</span>
+            <p id="reviewerText" class="readonly-field">-</p>
+            <span class="field-label">재검수 시각</span>
+            <p class="readonly-field">저장할 때 자동</p>
+            <p id="reviewError" class="field-error" role="alert"></p>
+            <button type="submit" id="reviewSave" class="btn-primary" disabled>저장</button>
+            <p id="reviewResult" class="form-message" role="status"></p>
+            <p class="muted rule-note">저장하면 UNKNOWN 경보가 같이 해소됩니다(해소자 없음, 시스템). AI 판정 UNKNOWN은 그대로 남고, 재검수 판정이 따로 남습니다. 배추를 확인할 수 없으면 NG + 비고에 사유. 저장한 재검수는 고칠 수 없고(결과당 1건), 틀렸으면 관리자가 판정 정정을 합니다.</p>
+        </form>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<!-- 판정 배지 · 판정 근거 글자 · 이물 박스 (SCR-02 실시간 · SCR-03 검사 이력과 공통) -->
+<script src="{% static 'js/judgment.js' %}"></script>
+<script src="{% static 'js/reviews.js' %}"></script>
+{% endblock %}

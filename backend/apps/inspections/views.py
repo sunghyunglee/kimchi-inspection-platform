@@ -42,6 +42,16 @@ class HistoryPageView(TemplateView):
     template_name = "inspections/history.html"
 
 
+class ReviewPageView(TemplateView):
+    """
+    SCR-04 재검수 (/inspection/reviews/)
+    왼쪽 재검수 대기 · 오늘 처리한 재검수, 가운데 선택한 결과, 오른쪽 재검수 입력
+    화면 틀만 내려주고, 값은 reviews.js가 검사 이력 · 재검수 API로 채움 (작업자 · 관리자 모두 저장)
+    """
+
+    template_name = "inspections/reviews.html"
+
+
 class DashboardPageView(TemplateView):
     """
     SCR-05 관리자 대시보드 (/dashboard/)
