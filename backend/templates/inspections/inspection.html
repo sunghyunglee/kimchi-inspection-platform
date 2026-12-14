@@ -7,11 +7,11 @@
 
 {% block content %}
 {# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김) #}
-<!-- SCR-02-E01 탭 메뉴 (재검수는 SCR-04 단계에서 링크로) -->
+<!-- SCR-02-E01 탭 메뉴 (재검수 숫자 = 재검수 대기 수, 0이면 숨김) -->
 <nav class="tab-menu" aria-label="검사 시스템">
     <a class="tab is-current" href="/inspection/" aria-current="page">실시간</a>
     <a class="tab" href="/inspection/history/">검사 이력</a>
-    <span class="tab" aria-disabled="true" title="재검수 화면은 다음 단계(SCR-04)에서 열립니다">재검수 <span id="reviewWaitingCount" class="tab-count" hidden></span></span>
+    <a class="tab" href="/inspection/reviews/">재검수 <span id="reviewWaitingCount" class="tab-count" hidden></span></a>
 </nav>
 
 <!-- SCR-02-E02 상단 정보 (사용자 이름 · 로그아웃은 공통 헤더) -->

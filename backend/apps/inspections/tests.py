@@ -334,8 +334,12 @@ class PageShellTest(TestCase):
         self.assertLess(
             content.index("js/judgment.js"), content.index("js/inspection.js")
         )
-        # 검사 이력 탭은 SCR-03 화면 링크
+        # 검사 이력 탭은 SCR-03, 재검수 탭은 SCR-04 화면 링크 (재검수 숫자는 탭 안)
         self.assertContains(response, '<a class="tab" href="/inspection/history/">')
+        self.assertContains(
+            response,
+            '<a class="tab" href="/inspection/reviews/">재검수 <span id="reviewWaitingCount"',
+        )
 
     def test_inspection_page_elements_do_not_use_data_role(self):
         # api.js loadCurrentUser가 [data-role] 요소를 역할에 따라 숨김
@@ -383,11 +387,59 @@ class PageShellTest(TestCase):
             response,
             '<a class="tab is-current" href="/inspection/history/" aria-current="page">',
         )
+        self.assertContains(
+            response, '<a class="tab" href="/inspection/reviews/">재검수</a>'
+        )
         content = response.content.decode()
         self.assertLess(content.index("js/judgment.js"), content.index("js/history.js"))
 
     def test_history_page_elements_do_not_use_data_role(self):
         response = self.client.get(reverse("inspection-history-page"))
+        content = response.content.decode().split("</header>", 1)[1]
+        self.assertNotIn("data-role", content)
+
+    def test_review_page(self):
+        # SCR-04 재검수: 왼쪽 대기 · 오늘 처리, 가운데 선택한 결과, 오른쪽 입력
+        # 값은 reviews.js가 검사 이력 · 재검수 · 실시간 현황 API로 채움 (작업자 · 관리자 모두 저장)
+        response = self.client.get(reverse("inspection-review-page"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "inspections/reviews.html")
+        for element_id in [
+            "reviewWaitingCount",
+            "lastLoaded",
+            "refreshButton",
+            "pageMessage",
+            "queueSummary",
+            "queueTableBody",
+            "queuePager",
+            "todaySummary",
+            "todayTableBody",
+            "resultEmpty",
+            "resultBody",
+            "frameImage",
+            "frameOverlay",
+            "resultInfo",
+            "infoAlert",
+            "reviewForm",
+            "reviewNote",
+            "reviewerText",
+            "reviewError",
+            "reviewSave",
+            "reviewResult",
+        ]:
+            self.assertContains(response, f'id="{element_id}"')
+        self.assertContains(response, 'name="review_decision" value="OK"')
+        self.assertContains(response, 'name="review_decision" value="NG"')
+        self.assertContains(response, 'maxlength="500"')
+        self.assertContains(
+            response,
+            '<a class="tab is-current" href="/inspection/reviews/" aria-current="page">',
+        )
+        content = response.content.decode()
+        self.assertLess(content.index("js/judgment.js"), content.index("js/reviews.js"))
+
+    def test_review_page_elements_do_not_use_data_role(self):
+        response = self.client.get(reverse("inspection-review-page"))
         content = response.content.decode().split("</header>", 1)[1]
         self.assertNotIn("data-role", content)
 

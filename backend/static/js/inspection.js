@@ -725,13 +725,12 @@ function renderAlert(alert) {
     }
     item.append(head, body);
     if (alert.status === "OPEN" && alert.alert_type === "UNKNOWN") {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "btn-primary btn-small";
-        button.disabled = true;
-        button.title = "재검수 화면은 다음 단계(SCR-04)에서 열립니다";
-        button.textContent = "재검수 입력";
-        item.append(button);
+        // 재검수 화면(SCR-04)에서 이 결과 줄을 골라 엶 (주소 번호 = 검사 결과 id)
+        const link = document.createElement("a");
+        link.className = "btn-primary btn-small";
+        link.href = `/inspection/reviews/?event=${alert.inference_event}`;
+        link.textContent = "재검수 입력";
+        item.append(link);
     }
     return item;
 }

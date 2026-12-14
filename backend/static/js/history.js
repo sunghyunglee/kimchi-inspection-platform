@@ -618,8 +618,15 @@ function renderReview(data) {
     info.hidden = !data.review;
     empty.hidden = Boolean(data.review);
     if (!data.review) {
-        empty.textContent =
-            data.decision === "UNKNOWN" ? "재검수 대기 (재검수 화면에서 입력)" : "재검수 대상 아님";
+        if (data.decision === "UNKNOWN") {
+            // 재검수 화면(SCR-04)에서 이 결과 줄을 골라 엶 (주소 번호 = 검사 결과 id)
+            const link = document.createElement("a");
+            link.href = `/inspection/reviews/?event=${data.event_id}`;
+            link.textContent = "재검수 대기 · 재검수 화면에서 입력 →";
+            empty.replaceChildren(link);
+        } else {
+            empty.textContent = "재검수 대상 아님";
+        }
         return;
     }
     document.getElementById("reviewDecision").replaceChildren(decisionBadge(data.review.review_decision));

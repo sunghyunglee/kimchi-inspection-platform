@@ -54,6 +54,7 @@ code { color: var(--muted); }
 .btn-primary { margin-top: 12px; padding: 11px; background: var(--primary); color: #fff; border: 0; border-radius: 6px; font-size: 15px; cursor: pointer; }
 .btn-primary:hover { background: var(--primary-hover); }
 .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양 링크 (SCR-02 경보 카드 [재검수 입력]) */
 .btn-ghost { padding: 6px 12px; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
 .btn-ghost:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -129,7 +130,6 @@ code { color: var(--muted); }
 .tab-menu { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
 .tab { padding: 8px 16px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
 .tab.is-current { border-bottom-color: var(--primary-hover); color: var(--text); font-weight: 600; }
-.tab[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 .tab-count { display: inline-block; min-width: 20px; margin-left: 4px; padding: 0 6px; background: var(--orange); border-radius: 999px; color: var(--bg); font-size: 12px; font-weight: 700; text-align: center; }
 .refresh-state[data-state="fail"] { color: var(--error); }
 .gap-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; padding: 14px 20px; background: var(--card); border: 1px solid var(--orange); border-radius: 12px; }
@@ -187,7 +187,6 @@ code { color: var(--muted); }
 .alert-card[data-status="OPEN"][data-alert-type="UNKNOWN"] { border-color: var(--yellow); }
 .alert-card p { margin: 0; font-size: 12px; }
 .alert-card .btn-primary { margin-top: 2px; justify-self: start; }
-.alert-card .btn-primary:disabled, .alert-card .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 아직 열리지 않은 화면 버튼: 눌리지 않는 모양 */
 .alert-list.is-resolved .alert-card { background: transparent; }
 .alert-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .alert-head time { margin-left: auto; color: var(--muted); font-size: 12px; }
@@ -271,13 +270,47 @@ code { color: var(--muted); }
 .modal-actions .btn-primary:disabled { cursor: not-allowed; }
 .modal-actions .btn-ghost { padding: 9px 16px; }
 
+/* SCR-04 재검수 */
+.reviews-layout { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 4fr) minmax(0, 3fr); grid-template-areas: "queue result input"; gap: 16px; align-items: start; }
+.review-side { grid-area: queue; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+#resultPanel { grid-area: result; }
+#inputPanel { grid-area: input; }
+.reviews-layout .panel-head h3, #inputPanel > h3 { margin: 0; font-size: 16px; }
+#inputPanel > h3 { margin-bottom: 4px; }
+.reviews-layout .data-table th, .reviews-layout .data-table td { padding: 10px 5px; } /* 3단이라 표 칸을 조금 좁힘 */
+.reviews-layout .data-table td.cell-wrap { min-width: 96px; }
+.reviews-layout .data-table td.table-empty { padding: 24px 8px; }
+.wait-cell { font-variant-numeric: tabular-nums; }
+#resultRetry { margin-top: 4px; }
+#resultBody { display: grid; gap: 12px; }
+#resultBody .rule-note { margin: 0; }
+.info-objects { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.review-form { display: grid; gap: 6px; }
+.review-form > label, .review-form .field-label { margin-top: 8px; }
+.review-form .review-hint { margin: 2px 0 0; font-size: 12px; }
+.review-form textarea { padding: 10px 12px; background: var(--input); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font: inherit; resize: vertical; }
+.review-form textarea::placeholder { color: var(--placeholder); }
+.review-form textarea:focus { outline: 2px solid var(--primary-hover); border-color: transparent; }
+.review-form textarea:disabled { opacity: 0.6; cursor: not-allowed; }
+.review-form .btn-primary { margin-top: 8px; }
+.review-form .btn-primary:disabled, .review-form .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 결과 · 판정을 고르기 전: 눌리지 않는 모양 */
+.review-form .rule-note { margin-top: 8px; }
+
 @media (max-width: 860px) {
     .auth { grid-template-columns: 1fr; margin: 16px; }
+}
+
+@media (max-width: 1299px) {
+    .reviews-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "queue result" "queue input"; }
 }
 
 @media (max-width: 1100px) {
     .devices-layout, .monitor-body { grid-template-columns: 1fr; }
     .history-layout { grid-template-columns: minmax(0, 1fr); }
+    .reviews-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "queue" "result" "input" "today"; }
+    .review-side { display: contents; } /* 1열 순서: 대기 → 결과 → 입력 → 오늘 */
+    #queuePanel { grid-area: queue; }
+    #todayPanel { grid-area: today; }
     .live-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "status" "judge" "alerts" "kpi"; }
     .kpi-body { grid-template-columns: minmax(0, 1fr); }
 }
