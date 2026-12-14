@@ -211,12 +211,73 @@ code { color: var(--muted); }
 .seg-ng { background: var(--error); }
 .hour-label { color: var(--muted); font-size: 11px; }
 
+/* SCR-03 검사 이력 · 판정 정정 · 검사 실패 상세 */
+.history-layout { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); gap: 16px; align-items: start; }
+.filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.filter-field { display: grid; gap: 4px; }
+.filter-field > label { color: var(--muted); font-size: 12px; }
+.filter-dates { display: flex; align-items: center; gap: 6px; }
+.filter-form input[type="date"], .filter-form select { padding: 7px 10px; background: var(--input); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font: inherit; color-scheme: dark; }
+.filter-form input[type="date"]:focus, .filter-form select:focus { outline: 2px solid var(--primary-hover); border-color: transparent; }
+.filter-form .btn-primary { margin-top: 0; padding: 8px 18px; }
+.filter-form .field-error { flex-basis: 100%; margin: 0; }
+.filter-form .field-error:empty { display: none; }
+.history-table tbody tr[data-job-id] { cursor: pointer; }
+.history-table tbody tr[data-job-id]:hover td { background: var(--card); }
+.history-table tbody tr[data-job-id]:focus-visible { outline: 2px solid var(--primary-hover); outline-offset: -2px; }
+.history-table tr.is-failed td { color: var(--muted); }
+.source-tag { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.source-tag[data-source="CORRECTION"] { color: var(--orange); }
+.source-tag[data-source="REVIEW"] { color: var(--yellow); }
+.source-tag[data-source="AI"] { color: var(--muted); }
+.table-retry { margin-left: 8px; }
+.pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 12px; font-size: 12px; }
+.pager-buttons { display: flex; align-items: center; gap: 4px; }
+.pager-button { min-width: 32px; padding: 4px 8px; background: transparent; border: 1px solid var(--border); border-radius: 6px; color: var(--text); cursor: pointer; }
+.pager-button[aria-current="page"] { background: var(--primary); border-color: var(--primary); color: #fff; cursor: default; }
+.pager-button:disabled { opacity: 0.45; cursor: not-allowed; }
+.pager-gap { padding: 0 4px; color: var(--muted); }
+#detailRetry { margin-top: 4px; }
+.decision-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 0 0 12px; padding: 0; list-style: none; }
+.decision-flow li { position: relative; display: grid; gap: 6px; align-content: start; padding: 8px 10px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.decision-flow li + li::before { content: "→"; position: absolute; left: -12px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 11px; }
+.decision-flow li.is-final { border-color: var(--primary-hover); }
+.flow-label { color: var(--muted); font-size: 11px; }
+.flow-value { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.flow-value .source-tag { margin-left: 0; }
+#resultInfo { align-content: start; font-size: 13px; }
+#resultInfo dd, #failureInfo dd { overflow-wrap: anywhere; }
+.sub-panel { margin-top: 16px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; }
+.sub-panel .panel-head { margin-bottom: 8px; }
+.sub-panel h3 { margin: 0; font-size: 14px; }
+.sub-panel > h3 { margin-bottom: 8px; }
+.sub-panel > p { margin: 0; font-size: 13px; }
+.correction-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.correction-actions .btn-primary { margin-top: 0; }
+.correction-actions .btn-primary:disabled, .correction-actions .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 판정불가: 눌리지 않는 모양 (SCR-02 꺼진 버튼과 같음) */
+.correction-actions p { margin: 0; font-size: 12px; }
+.todo-band { margin: 12px 0 0; padding: 10px 14px; background: var(--card); border: 1px solid var(--orange); border-left-width: 4px; border-radius: 8px; font-size: 13px; }
+.modal { width: min(480px, calc(100vw - 32px)); padding: 24px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; }
+.modal::backdrop { background: rgba(10, 15, 25, 0.72); }
+.modal h2 { margin: 0; font-size: 18px; }
+.modal-form { display: grid; gap: 6px; }
+.modal-form > label, .modal-form .field-label, .modal-form .segmented legend { margin-top: 8px; }
+.modal-form textarea { padding: 10px 12px; background: var(--input); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font: inherit; resize: vertical; }
+.modal-form textarea::placeholder { color: var(--placeholder); }
+.modal-form textarea:focus { outline: 2px solid var(--primary-hover); border-color: transparent; }
+.segmented input:disabled + span { opacity: 0.45; cursor: not-allowed; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.modal-actions .btn-primary { margin-top: 0; padding: 9px 18px; }
+.modal-actions .btn-primary:disabled { cursor: not-allowed; }
+.modal-actions .btn-ghost { padding: 9px 16px; }
+
 @media (max-width: 860px) {
     .auth { grid-template-columns: 1fr; margin: 16px; }
 }
 
 @media (max-width: 1100px) {
     .devices-layout, .monitor-body { grid-template-columns: 1fr; }
+    .history-layout { grid-template-columns: minmax(0, 1fr); }
     .live-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "status" "judge" "alerts" "kpi"; }
     .kpi-body { grid-template-columns: minmax(0, 1fr); }
 }

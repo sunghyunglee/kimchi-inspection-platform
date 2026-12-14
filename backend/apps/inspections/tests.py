@@ -329,10 +329,65 @@ class PageShellTest(TestCase):
             self.assertContains(response, f'id="{element_id}"')
         self.assertContains(response, "js/timefmt.js")
         self.assertContains(response, "js/inspection.js")
+        # 판정 배지 · 판정 근거 · 이물 박스는 SCR-03과 같은 judgment.js (먼저 읽음)
+        content = response.content.decode()
+        self.assertLess(
+            content.index("js/judgment.js"), content.index("js/inspection.js")
+        )
+        # 검사 이력 탭은 SCR-03 화면 링크
+        self.assertContains(response, '<a class="tab" href="/inspection/history/">')
 
     def test_inspection_page_elements_do_not_use_data_role(self):
         # api.js loadCurrentUser가 [data-role] 요소를 역할에 따라 숨김
         response = self.client.get(reverse("inspection-page"))
+        content = response.content.decode().split("</header>", 1)[1]
+        self.assertNotIn("data-role", content)
+
+    def test_history_page(self):
+        # SCR-03 검사 이력 · 판정 정정 · 검사 실패 상세: 한 주소에 목록 · 상세 · 정정 모달
+        # 값은 history.js가 검사 이력 API로 채움 (정정 버튼은 history.js가 관리자에게만 보임)
+        response = self.client.get(reverse("inspection-history-page"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "inspections/history.html")
+        for element_id in [
+            "lastLoaded",
+            "filterForm",
+            "fromDate",
+            "toDate",
+            "decisionFilter",
+            "finalFilter",
+            "searchButton",
+            "listSummary",
+            "historyTableBody",
+            "pager",
+            "detailEmpty",
+            "resultDetail",
+            "frameImage",
+            "decisionFlow",
+            "objectsTableBody",
+            "reviewInfo",
+            "correctionTableBody",
+            "correctionButton",
+            "workerTodo",
+            "failureDetail",
+            "failureInfo",
+            "failureTodo",
+            "correctionDialog",
+            "beforeDecision",
+            "correctionReason",
+        ]:
+            self.assertContains(response, f'id="{element_id}"')
+        self.assertContains(response, '<option value="FAILED">검사 실패</option>')
+        self.assertContains(response, 'maxlength="255"')
+        self.assertContains(
+            response,
+            '<a class="tab is-current" href="/inspection/history/" aria-current="page">',
+        )
+        content = response.content.decode()
+        self.assertLess(content.index("js/judgment.js"), content.index("js/history.js"))
+
+    def test_history_page_elements_do_not_use_data_role(self):
+        response = self.client.get(reverse("inspection-history-page"))
         content = response.content.decode().split("</header>", 1)[1]
         self.assertNotIn("data-role", content)
 

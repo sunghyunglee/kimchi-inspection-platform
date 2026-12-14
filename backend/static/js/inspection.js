@@ -419,13 +419,13 @@ function renderEvent(row) {
     addCell(tr, formatKst(rowTime(row)));
     const judge = addCell(tr);
     if (row.status === "FAILED") {
-        judge.append(makeBadge("decision-badge", "검사 실패", { decision: "FAILED" }));
+        judge.append(decisionBadge("FAILED"));
         tr.title = row.error_message;
         addCell(tr, "-");
         addCell(tr, "-");
         return tr;
     }
-    judge.append(makeBadge("decision-badge", row.decision, { decision: row.decision }));
+    judge.append(decisionBadge(row.decision));
     if (row.final_decision && row.final_decision !== row.decision) {
         const final = document.createElement("small");
         final.className = "muted";
@@ -564,28 +564,6 @@ function renderDetail(data) {
     reviewCell.previousElementSibling.hidden = !review; // 재검수 · 정정이 있을 때만
 }
 
-// 판정 근거 코드를 한국어로 (숫자 기준 0.3 · 0.5는 화면에 박지 않음)
-function reasonsText(reasons) {
-    if (!reasons || !reasons.length) {
-        return "저장 기준 이상 이물 없음 → OK";
-    }
-    return reasons.map(reasonText).join(", ");
-}
-
-function reasonText(code) {
-    const [kind, ...rest] = code.split(":");
-    if (kind === "foreign_object" && rest.length === 2) {
-        return `이물 ${rest[0]} ${rest[1]}`;
-    }
-    if (code === "frame_quality:blur") {
-        return "사진 흐림 → 판정불가";
-    }
-    if (kind === "low_confidence" && rest.length === 1) {
-        return `애매한 신뢰도 ${rest[0]} → 판정불가`;
-    }
-    return code;
-}
-
 // "재검수 OK · 김작업 10:16" / "정정 NG · 박관리 10:20" (정정은 가장 최근 것)
 function reviewText(data) {
     const parts = [];
@@ -690,27 +668,9 @@ function showFrameMessage(text) {
     frameCaption.textContent = "";
 }
 
-// 이물 박스: bbox [x1, y1, x2, y2] 사진 픽셀 → 사진 원래 크기(naturalWidth · naturalHeight) 대비 %
+// 이물 박스는 judgment.js drawDetectionBoxes (SCR-03과 같은 모양)
 function drawBoxes() {
-    const width = frameImage.naturalWidth;
-    const height = frameImage.naturalHeight;
-    frameOverlay.dataset.decision = detail.decision;
-    frameOverlay.replaceChildren(
-        ...detail.detections.map((d) => {
-            const [x1, y1, x2, y2] = d.bbox;
-            const box = document.createElement("div");
-            box.className = "bbox";
-            box.style.left = `${(x1 / width) * 100}%`;
-            box.style.top = `${(y1 / height) * 100}%`;
-            box.style.width = `${((x2 - x1) / width) * 100}%`;
-            box.style.height = `${((y2 - y1) / height) * 100}%`;
-            const label = document.createElement("span");
-            label.className = "bbox-label";
-            label.textContent = `${d.class_name} ${d.box_confidence.toFixed(2)}`;
-            box.append(label);
-            return box;
-        })
-    );
+    drawDetectionBoxes(frameOverlay, frameImage, detail.detections, detail.decision);
 }
 
 // ---------- E09 경보 ----------
