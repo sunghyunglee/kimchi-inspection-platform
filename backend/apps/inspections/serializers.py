@@ -1,3 +1,4 @@
+from apps.ai_gateway.models import RawInferenceLog
 from apps.alerts.serializers import AlertSerializer
 from apps.devices.models import Device
 from rest_framework import serializers
@@ -80,6 +81,7 @@ class InspectionHistorySerializer(serializers.ModelSerializer):
     검사 이력 목록 한 줄 (SCR-03-1-E03, SCR-04-E02)
     id = 검사 요청 id. 검사 실패(FAILED) 줄은 결과 칸이 비어 있음 (SCR-03-3-E01)
     final_source = 최종 판정 출처 CORRECTION · REVIEW · AI (G7), reasons = 판정 근거 (G9)
+    retry_count = 재시도 수 (SCR-05-E07 실패 현황 「시도」 칸)
     live recent 행과 상세도 이 모양을 씀
     """
 
@@ -123,6 +125,7 @@ class InspectionHistorySerializer(serializers.ModelSerializer):
             "reasons",
             "model_version",
             "error_message",
+            "retry_count",
         ]
         read_only_fields = fields
 
@@ -171,10 +174,23 @@ class DecisionCorrectionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class InferenceAttemptSerializer(serializers.ModelSerializer):
+    """
+    AI 호출 시도 한 줄 (SCR-05-E07, G4): 원천 응답 로그에서 요청 · 응답 본문은 빼고 줌
+    http_status = null이면 타임아웃 · 연결 실패
+    """
+
+    class Meta:
+        model = RawInferenceLog
+        fields = ["attempt_no", "http_status", "requested_at", "received_at"]
+        read_only_fields = fields
+
+
 class InspectionDetailSerializer(InspectionHistorySerializer):
     """
-    검사 이력 상세 (SCR-03-1-E05~E09, 검사 실패 줄은 SCR-03-3-E03, SCR-02-E07)
+    검사 이력 상세 (SCR-03-1-E05~E09, 검사 실패 줄은 SCR-03-3-E03, SCR-02-E07, SCR-05-E07)
     request_key = 검사 요청 키(BR-16), recorded_at = 결과 저장 시각 (검사 실패 줄은 null)
+    attempts = AI 호출 시도 (시도 번호 순). 사진을 못 찾았거나 호출 전에 멈춘 요청은 빈 목록
     """
 
     frame_ref = serializers.CharField(
@@ -196,6 +212,7 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
     corrections = DecisionCorrectionSerializer(
         source="event.corrections", many=True, read_only=True
     )
+    attempts = InferenceAttemptSerializer(source="raw_logs", many=True, read_only=True)
 
     class Meta(InspectionHistorySerializer.Meta):
         fields = InspectionHistorySerializer.Meta.fields + [
@@ -207,8 +224,8 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
             "detections",
             "review",
             "corrections",
-            "retry_count",
             "finished_at",
+            "attempts",
         ]
         read_only_fields = fields
 
@@ -226,6 +243,7 @@ class ReviewListSerializer(serializers.ModelSerializer):
     그날 재검수 목록 한 줄 (SCR-04-E08, SCR-05-E06, G1)
     job_id = 검사 요청 id (상세 · 정정 주소), event_id = 검사 결과 id
     final_decision = 지금 최종 판정 (재검수 뒤 정정이 있으면 정정 판정)
+    final_source = 최종 판정 출처 REVIEW · CORRECTION (정정을 짝수 번 해 판정이 같아져도 CORRECTION)
     """
 
     job_id = serializers.IntegerField(source="inference_event.job_id", read_only=True)
@@ -238,6 +256,7 @@ class ReviewListSerializer(serializers.ModelSerializer):
     )
     reviewer_name = serializers.CharField(source="reviewer.full_name", read_only=True)
     final_decision = serializers.CharField(read_only=True)
+    final_source = serializers.CharField(read_only=True)
 
     class Meta:
         model = ManualReview
@@ -252,6 +271,46 @@ class ReviewListSerializer(serializers.ModelSerializer):
             "reviewer_name",
             "reviewed_at",
             "final_decision",
+            "final_source",
+        ]
+        read_only_fields = fields
+
+
+class CorrectionListQuerySerializer(serializers.Serializer):
+    """
+    정정 목록 날짜 (?date=YYYY-MM-DD). 없으면 오늘 (한국시간)
+    """
+
+    date = serializers.DateField(required=False)
+
+
+class CorrectionListSerializer(serializers.ModelSerializer):
+    """
+    그날 판정 정정 이력 한 줄 (SCR-05-E06, G2)
+    job_id = 검사 요청 id (상세 · 정정 주소), event_id = 검사 결과 id
+    """
+
+    job_id = serializers.IntegerField(source="inference_event.job_id", read_only=True)
+    event_id = serializers.IntegerField(source="inference_event_id", read_only=True)
+    captured_at = serializers.DateTimeField(
+        source="inference_event.captured_at", read_only=True
+    )
+    corrected_by_name = serializers.CharField(
+        source="corrected_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = DecisionCorrection
+        fields = [
+            "id",
+            "job_id",
+            "event_id",
+            "captured_at",
+            "before_decision",
+            "after_decision",
+            "correction_reason",
+            "corrected_by_name",
+            "corrected_at",
         ]
         read_only_fields = fields
 
@@ -317,7 +376,9 @@ class HourlyCountSerializer(serializers.Serializer):
 
 class TodayKpiSerializer(serializers.Serializer):
     """
-    오늘 KPI (SCR-02-E10, 05 문서 KPI-01~09·KPI-16). 비율이 null이면 N/A
+    오늘 KPI (SCR-02-E10, SCR-05-E03, 05 문서 KPI-01~09·KPI-13~16). 비율이 null이면 N/A
+    gap_minutes = 검사 공백 시간(분, KPI-13), final_ok · final_ng = 최종 판정 건수,
+    final_defect_rate = 최종 기준 불량률(KPI-14), correction_count = 정정 건수(KPI-15)
     """
 
     date = serializers.DateField()
@@ -332,6 +393,11 @@ class TodayKpiSerializer(serializers.Serializer):
     avg_ai_ms = serializers.IntegerField(allow_null=True)
     review_waiting = serializers.IntegerField()
     gap_open = serializers.BooleanField()
+    gap_minutes = serializers.IntegerField()
+    final_ok = serializers.IntegerField()
+    final_ng = serializers.IntegerField()
+    final_defect_rate = serializers.FloatField(allow_null=True)
+    correction_count = serializers.IntegerField()
     hourly = HourlyCountSerializer(many=True)
 
 

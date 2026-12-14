@@ -9,6 +9,8 @@ from rest_framework.views import APIView
 from . import services
 from .serializers import (
     CorrectionCreateSerializer,
+    CorrectionListQuerySerializer,
+    CorrectionListSerializer,
     DecisionCorrectionSerializer,
     InspectionDetailSerializer,
     InspectionHistoryQuerySerializer,
@@ -106,7 +108,7 @@ class InspectionViewSet(
     """
     검사 이력 API (SCR-03-1·03-3, SCR-04, 로그인 사용자)
     - GET /api/v1/inspections/?from=&to=&decision=&final=&page= : 목록, 검사 실패 줄 포함
-    - GET /api/v1/inspections/{id}/ : 상세 (id = 검사 요청 id)
+    - GET /api/v1/inspections/{id}/ : 상세 (id = 검사 요청 id, AI 호출 시도 포함)
     - POST /api/v1/inspections/{id}/corrections/ : U-05 판정 정정 (관리자)
     """
 
@@ -173,10 +175,27 @@ class ReviewViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         )
 
 
+class CorrectionViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """
+    판정 정정 이력 API (SCR-05-E06, 관리자, 읽기만)
+    - GET /api/v1/corrections/?date=YYYY-MM-DD : 그날 정정 목록 (date 없으면 오늘, 최근 순)
+    정정 저장은 검사 이력 API의 POST /api/v1/inspections/{id}/corrections/ (U-05)
+    """
+
+    permission_classes = [IsAdminRole]
+    serializer_class = CorrectionListSerializer
+
+    def get_queryset(self):
+        query = CorrectionListQuerySerializer(data=self.request.query_params)
+        query.is_valid(raise_exception=True)
+        return services.correction_list(query.validated_data.get("date"))
+
+
 class LiveStateAPIView(APIView):
     """
     실시간 현황 API (SCR-02, 로그인 사용자)
     - GET /api/v1/inspection/live/ : 최신 결과 20건, 열린 경보, 오늘 해소된 경보, 오늘 KPI, 재검수 대기
+      (오늘 KPI는 SCR-05 관리자 대시보드도 같이 씀: 검사 공백 시간 · 최종 불량률 · 정정 건수)
     화면 진입과 WebSocket 재연결 때 한 번에 받음 (그 뒤 변화는 WebSocket)
     """
 

@@ -1427,6 +1427,14 @@ class InspectionHistoryAPITest(APITestCase):
         failed = self.get_list(decision="FAILED").data["results"][0]
         self.assertIsNone(failed["reasons"])
 
+    def test_list_rows_have_retry_count(self):
+        # SCR-05-E07 실패 현황 「시도」 칸: 목록 행에 재시도 수 (상세를 부르지 않아도 됨)
+        InspectionJob.objects.filter(id=self.failed.id).update(retry_count=3)
+        failed = self.get_list(decision="FAILED").data["results"][0]
+        self.assertEqual((failed["id"], failed["retry_count"]), (self.failed.id, 3))
+        ok = self.get_list(decision="OK").data["results"][0]
+        self.assertEqual(ok["retry_count"], 0)
+
     def test_filter_period(self):
         response = self.get_list(**{"from": "2026-12-09", "to": "2026-12-09"})
         self.assertEqual(self.ids(response), [self.yesterday.id])
@@ -1477,6 +1485,43 @@ class InspectionHistoryAPITest(APITestCase):
             data["corrections"][0]["correction_reason"], "사진 우측 하단 비닐 확인"
         )
 
+    def test_detail_attempts(self):
+        # G4 (SCR-05-E07): AI 호출 시도는 시도 번호 순, 원천 응답 본문은 주지 않음
+        # 1번째 타임아웃(http_status 없음) → 2번째 HTTP 200
+        for attempt_no, http_status in ((2, 200), (1, None)):
+            requested_at = self.corrected.scheduled_at + timedelta(
+                seconds=attempt_no * 5
+            )
+            RawInferenceLog.objects.create(
+                job=self.corrected,
+                attempt_no=attempt_no,
+                request_payload={"request_key": str(self.corrected.request_key)},
+                response_payload={"detections": []} if http_status else None,
+                http_status=http_status,
+                requested_at=requested_at,
+                received_at=requested_at + timedelta(seconds=3),
+            )
+        self.client.force_authenticate(self.worker)
+        url = reverse("inspection-detail", args=[self.corrected.id])
+        attempts = self.client.get(url).data["attempts"]
+        self.assertEqual(
+            [(row["attempt_no"], row["http_status"]) for row in attempts],
+            [(1, None), (2, 200)],
+        )
+        self.assertEqual(
+            list(attempts[0]),
+            ["attempt_no", "http_status", "requested_at", "received_at"],
+        )
+        self.assertEqual(
+            datetime.fromisoformat(attempts[1]["received_at"]),
+            self.corrected.scheduled_at + timedelta(seconds=13),
+        )
+
+    def test_detail_without_raw_logs_has_empty_attempts(self):
+        self.client.force_authenticate(self.worker)
+        url = reverse("inspection-detail", args=[self.ok.id])
+        self.assertEqual(self.client.get(url).data["attempts"], [])
+
     def test_detail_failed_row(self):
         # SCR-03-3-E03: 검사 실패 상세는 요청 정보만
         self.client.force_authenticate(self.worker)
@@ -1488,6 +1533,8 @@ class InspectionHistoryAPITest(APITestCase):
         self.assertIsNone(data["recorded_at"])
         self.assertIsNone(data["review"])
         self.assertIsNone(data["detections"])
+        # 사진을 못 찾은 실패처럼 원천 로그가 없으면 시도는 빈 목록 (G4)
+        self.assertEqual(data["attempts"], [])
 
 
 class ReviewAPITest(APITestCase):
@@ -1745,6 +1792,7 @@ class ReviewListAPITest(APITestCase):
                 "reviewer_name",
                 "reviewed_at",
                 "final_decision",
+                "final_source",
             ],
         )
         event = self.corrected.inference_event
@@ -1759,6 +1807,27 @@ class ReviewListAPITest(APITestCase):
         self.assertEqual(
             [row["final_decision"] for row in response.data[1:]],
             [Decision.OK, Decision.NG],
+        )
+        self.assertEqual(
+            [row["final_source"] for row in response.data],
+            [FinalSource.CORRECTION, FinalSource.REVIEW, FinalSource.REVIEW],
+        )
+
+    def test_corrected_back_is_still_correction(self):
+        # 재검수 OK → 정정 NG → 다시 OK: 최종 판정은 재검수와 같아도 출처는 정정 (SCR-04-E08 「정정」 태그)
+        DecisionCorrection.objects.create(
+            inference_event=self.corrected.inference_event,
+            corrected_by=self.admin,
+            before_decision=ReviewDecision.NG,
+            after_decision=ReviewDecision.OK,
+            correction_reason="비닐이 아니라 배추잎",
+            corrected_at=timezone.now() + timedelta(minutes=1),
+        )
+        row = self.get_list(self.worker, date="2026-12-10").data[0]
+        self.assertEqual(row["id"], self.corrected.id)
+        self.assertEqual(
+            (row["review_decision"], row["final_decision"], row["final_source"]),
+            (ReviewDecision.OK, Decision.OK, FinalSource.CORRECTION),
         )
 
     def test_admin_can_list(self):
@@ -1781,6 +1850,177 @@ class ReviewListAPITest(APITestCase):
     def test_one_query(self):
         # 카메라 · 재검수자 · 최종 판정을 한 번에 읽음 (행마다 다시 묻지 않음)
         self.client.force_authenticate(self.worker)
+        with self.assertNumQueries(1):
+            self.client.get(self.url, {"date": "2026-12-10"})
+
+
+class CorrectionListAPITest(APITestCase):
+    """
+    그날 판정 정정 이력 (SCR-05-E06, G2): 관리자만, 한국시간 정정 시각 날짜, 최근 순
+    """
+
+    url = reverse("correction-list")
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.model = AIModel.objects.create(
+            model_key="yolo-kimchi-v1.0",
+            model_name="YOLO 이물 검출",
+            model_version="v1.0",
+            weight_path="weights/best.pt",
+        )
+        cls.session = InspectionSession.objects.create(started_by=cls.worker)
+        # 10:15 AI OK → 10:20 NG로 정정 → 10:40 다시 OK로 정정: 같은 결과가 2줄
+        cls.event = cls.make_event(cls.at(10, 15), Decision.OK)
+        cls.first = cls.make_correction(
+            cls.event, cls.at(10, 20), ReviewDecision.OK, ReviewDecision.NG
+        )
+        cls.second = cls.make_correction(
+            cls.event, cls.at(10, 40), ReviewDecision.NG, ReviewDecision.OK
+        )
+        # 00:10 한국시간 = 어제 15:10 UTC. 날짜를 한국시간으로 봐야 들어감
+        cls.early = cls.make_correction(
+            cls.make_event(cls.at(0, 5), Decision.NG),
+            cls.at(0, 10),
+            ReviewDecision.NG,
+            ReviewDecision.OK,
+        )
+        # 어제 23:50 한국시간 정정은 빠짐
+        cls.yesterday = cls.make_correction(
+            cls.make_event(cls.at(23, 40, day=9), Decision.OK),
+            cls.at(23, 50, day=9),
+            ReviewDecision.OK,
+            ReviewDecision.NG,
+        )
+
+    @staticmethod
+    def at(hour, minute, day=10):
+        return timezone.make_aware(datetime(2026, 12, day, hour, minute))
+
+    @classmethod
+    def make_event(cls, captured_at, decision):
+        job = InspectionJob.objects.create(
+            session=cls.session,
+            device=cls.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=captured_at,
+            frame_ref="frames/2026/12/10/101500.jpg",
+            captured_at=captured_at,
+            status=JobStatus.SUCCESS,
+            started_at=captured_at,
+        )
+        return InferenceEvent.objects.create(
+            job=job,
+            ai_model=cls.model,
+            frame_ref="frames/2026/12/10/101500.jpg",
+            predicted_label="clean",
+            decision=decision,
+            rule_version="R1.0",
+            detect_count=0,
+            captured_at=captured_at,
+        )
+
+    @classmethod
+    def make_correction(cls, event, corrected_at, before, after):
+        return DecisionCorrection.objects.create(
+            inference_event=event,
+            corrected_by=cls.admin,
+            before_decision=before,
+            after_decision=after,
+            correction_reason="사진 재확인",
+            corrected_at=corrected_at,
+        )
+
+    def get_list(self, user=None, **params):
+        self.client.force_authenticate(user or self.admin)
+        return self.client.get(self.url, params)
+
+    def test_admin_only(self):
+        response = self.get_list(self.worker, date="2026-12-10")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(None)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_list_of_day_newest_first(self):
+        response = self.get_list(date="2026-12-10")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [row["id"] for row in response.data],
+            [self.second.id, self.first.id, self.early.id],
+        )
+        row = response.data[0]
+        self.assertEqual(
+            list(row),
+            [
+                "id",
+                "job_id",
+                "event_id",
+                "captured_at",
+                "before_decision",
+                "after_decision",
+                "correction_reason",
+                "corrected_by_name",
+                "corrected_at",
+            ],
+        )
+        self.assertEqual(
+            (row["job_id"], row["event_id"]), (self.event.job_id, self.event.id)
+        )
+        self.assertEqual(datetime.fromisoformat(row["captured_at"]), self.at(10, 15))
+        self.assertEqual(
+            (row["before_decision"], row["after_decision"]),
+            (ReviewDecision.NG, ReviewDecision.OK),
+        )
+        self.assertEqual(row["correction_reason"], "사진 재확인")
+        self.assertEqual(row["corrected_by_name"], "박관리")
+        self.assertEqual(datetime.fromisoformat(row["corrected_at"]), self.at(10, 40))
+
+    def test_other_day(self):
+        response = self.get_list(date="2026-12-09")
+        self.assertEqual([row["id"] for row in response.data], [self.yesterday.id])
+
+    def test_default_is_today(self):
+        today = self.make_correction(
+            self.make_event(timezone.now() - timedelta(minutes=5), Decision.OK),
+            timezone.now(),
+            ReviewDecision.OK,
+            ReviewDecision.NG,
+        )
+        response = self.get_list()
+        self.assertEqual([row["id"] for row in response.data], [today.id])
+
+    def test_bad_date_rejected(self):
+        response = self.get_list(date="2026-13-01")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("date", response.data)
+
+    def test_read_only(self):
+        # 정정 저장은 POST /api/v1/inspections/{id}/corrections/ 로만
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_one_query(self):
+        # 정정자 · 검사 결과를 한 번에 읽음 (행마다 다시 묻지 않음)
+        self.client.force_authenticate(self.admin)
         with self.assertNumQueries(1):
             self.client.get(self.url, {"date": "2026-12-10"})
 
@@ -2043,6 +2283,12 @@ class LiveStateTest(APITestCase):
         self.assertEqual(kpi["avg_ai_ms"], 200)
         self.assertEqual(kpi["review_waiting"], 1)
         self.assertTrue(kpi["gap_open"])
+        # G6: 10:06에 시작해 아직 열린 검사 공백은 지금(10:30)까지 24분 (KPI-13)
+        self.assertEqual(kpi["gap_minutes"], 24)
+        # 재검수 · 정정이 없으면 최종 불량률은 AI 기준과 같음 (KPI-14), 정정 0건 (KPI-15)
+        self.assertEqual((kpi["final_ok"], kpi["final_ng"]), (2, 1))
+        self.assertEqual(kpi["final_defect_rate"], 33.3)
+        self.assertEqual(kpi["correction_count"], 0)
         self.assertEqual(
             kpi["hourly"],
             [
@@ -2060,11 +2306,87 @@ class LiveStateTest(APITestCase):
             "unknown_rate",
             "failure_rate",
             "avg_ai_ms",
+            "final_defect_rate",
         ):
             self.assertIsNone(kpi[key], key)
         self.assertEqual(kpi["hourly"], [])
+        # 어제 시작한 열린 공백은 다음 날 공백 시간에 안 들어감 (BR-13 공백 시작 날짜)
+        self.assertEqual(
+            (kpi["gap_minutes"], kpi["final_ok"], kpi["final_ng"]), (0, 0, 0)
+        )
+        self.assertEqual(kpi["correction_count"], 0)
         # 재검수 대기는 날짜와 상관없이 지금 남은 수
         self.assertEqual(kpi["review_waiting"], 1)
+
+    def test_gap_final_and_correction_kpi(self):
+        # G6 (SCR-05-E03): 검사 공백 시간 · 최종 불량률 · 정정 건수
+        admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        # 경보마다 분 단위로 올려 더함 (09 문서 3.7, 10 문서 검증 쿼리):
+        # 09:00:00~09:05:30 → 6분, 09:20:00~09:21:20 → 2분, 열린 공백 10:06~지금 10:30 → 24분 = 32분
+        # (합계 30분 50초를 한 번에 올리면 31분이라 순서가 다르면 여기서 걸림)
+        for start, end in (
+            (self.at(9, 0), self.at(9, 5, 30)),
+            (self.at(9, 20), self.at(9, 21, 20)),
+        ):
+            Alert.objects.create(
+                device=self.camera,
+                alert_type=AlertType.INSPECTION_GAP,
+                message="검사 공백: 검사 카메라를 확인하세요",
+                status=AlertStatus.RESOLVED,
+                gap_started_at=start,
+                gap_ended_at=end,
+                resolved_at=end,
+            )
+        # 어제 23:50에 시작해 오늘 00:20에 끝난 공백은 시작한 날(어제)에 들어감
+        Alert.objects.create(
+            device=self.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            status=AlertStatus.RESOLVED,
+            gap_started_at=self.at(23, 50, day=9),
+            gap_ended_at=self.at(0, 20),
+            resolved_at=self.at(0, 20),
+        )
+        # 판정불가 10:04 → 재검수 NG. AI OK 10:01 → NG → 다시 OK (정정 2건), AI OK 10:02 → NG
+        ManualReview.objects.create(
+            inference_event=self.unknown.event,
+            reviewer=self.worker,
+            review_decision=ReviewDecision.NG,
+        )
+        changes = [
+            (self.at(10, 1), self.at(10, 10), ReviewDecision.OK, ReviewDecision.NG),
+            (self.at(10, 1), self.at(10, 20), ReviewDecision.NG, ReviewDecision.OK),
+            (self.at(10, 2), self.at(10, 25), ReviewDecision.OK, ReviewDecision.NG),
+            # 어제 결과를 오늘 정정: 정정 건수에는 들어가고 오늘 최종 불량률은 그대로
+            (
+                self.at(15, 0, day=9),
+                self.at(10, 15),
+                ReviewDecision.OK,
+                ReviewDecision.NG,
+            ),
+        ]
+        for captured_at, corrected_at, before, after in changes:
+            DecisionCorrection.objects.create(
+                inference_event=InferenceEvent.objects.get(captured_at=captured_at),
+                corrected_by=admin,
+                before_decision=before,
+                after_decision=after,
+                correction_reason="사진 재확인",
+                corrected_at=corrected_at,
+            )
+        kpi = services.today_kpi(self.at(10, 30))
+        self.assertEqual(kpi["gap_minutes"], 32)
+        # 최종 NG 9:50 · 10:02 · 10:04, 최종 OK 10:01 → 3 ÷ 4 = 75.0, AI 기준은 그대로 33.3
+        self.assertEqual((kpi["final_ok"], kpi["final_ng"]), (1, 3))
+        self.assertEqual(kpi["final_defect_rate"], 75.0)
+        self.assertEqual(kpi["defect_rate"], 33.3)
+        self.assertEqual(kpi["correction_count"], 4)
 
     def test_review_clears_waiting(self):
         ManualReview.objects.create(
@@ -2103,7 +2425,15 @@ class LiveStateTest(APITestCase):
             [AlertType.INSPECTION_GAP, AlertType.UNKNOWN],
         )
         self.assertEqual(data["resolved_alerts_today"], [])
-        self.assertIn("defect_rate", data["kpi"])
+        for key in (
+            "defect_rate",
+            "gap_minutes",
+            "final_ok",
+            "final_ng",
+            "final_defect_rate",
+            "correction_count",
+        ):
+            self.assertIn(key, data["kpi"])
 
     def test_resolved_alerts_today(self):
         # G3: 한국시간 오늘 해소된 경보만, 최근 해소 순, 판정불가 포함

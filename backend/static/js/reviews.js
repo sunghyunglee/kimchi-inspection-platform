@@ -782,7 +782,7 @@ async function onRefresh() {
 
 // ---------- E08 오늘 처리한 재검수 ----------
 
-// 촬영 · AI 판정 · 재검수 · 비고 · 재검수자 · 시각 · 최종 (재검수와 다르면 「정정」)
+// 촬영 · AI 판정 · 재검수 · 비고 · 재검수자 · 시각 · 최종 (정정이 있으면 「정정」, 다시 정정해 재검수와 같아져도)
 function renderToday(rows) {
     todaySummary.textContent = `${rows.length}건`;
     if (!rows.length) {
@@ -803,7 +803,7 @@ function renderToday(rows) {
             addCell(tr, formatKst(row.reviewed_at));
             const final = addCell(tr);
             final.append(decisionBadge(row.final_decision));
-            if (row.final_decision !== row.review_decision) {
+            if (row.final_source === "CORRECTION") {
                 const tag = document.createElement("span");
                 tag.className = "source-tag";
                 tag.dataset.source = "CORRECTION";
