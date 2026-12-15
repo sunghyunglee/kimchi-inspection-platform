@@ -3,9 +3,9 @@
 | 항목 | 내용 |
 |---|---|
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
-| 기준 | 구현 코드 main `f4b214d` · 설계 기준선 v1.9 |
+| 기준 | 구현 코드 main `b902256` · 설계 기준선 v1.9 |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-11 |
+| 작성일 | 2026-12-15 |
 
 ## 1. 공통
 
@@ -15,7 +15,7 @@
 | 연결 | 칸 → 컬럼: `컬럼 ID` = db설계 07 테이블 명세서, `테이블.컬럼` = 물리명. KPI ID = db설계 05 KPI 정의서 |
 | 인증 헤더 | `Authorization: Bearer <access 토큰>` |
 | 요청 본문 | JSON (`Content-Type: application/json`) |
-| 시각 | ISO 8601, 한국시간 `+09:00` (예: `2026-12-11T17:29:13.654891+09:00`) |
+| 시각 | ISO 8601, 한국시간 `+09:00` (예: `2026-12-15T10:59:51.010925+09:00`) |
 | 입력 오류 본문 | `{"칸 이름": ["문구"]}` |
 | 그 밖의 오류 본문 | `{"detail": "문구"}` |
 | 401 | 토큰 없음: `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` |
@@ -82,7 +82,7 @@
   "interval_sec": 60,
   "started_by": 2,
   "started_by_name": "작업자1",
-  "started_at": "2026-12-11T17:29:13.654891+09:00",
+  "started_at": "2026-12-15T10:59:51.010925+09:00",
   "ended_by": null,
   "ended_by_name": null,
   "ended_at": null,
@@ -149,10 +149,10 @@
   "interval_sec": 60,
   "started_by": 2,
   "started_by_name": "작업자1",
-  "started_at": "2026-12-11T17:29:13.654891+09:00",
+  "started_at": "2026-12-15T10:59:51.010925+09:00",
   "ended_by": 2,
   "ended_by_name": "작업자1",
-  "ended_at": "2026-12-11T17:34:35.094321+09:00",
+  "ended_at": "2026-12-15T11:05:12.761448+09:00",
   "end_note": "17시대 검사 실패 1건, 육안 확인 정상"
 }
 ```
@@ -199,6 +199,7 @@
 | 테이블 | TBL-04 | `inspection_session` |
 | 테이블 | TBL-05 | `inspection_job` |
 | 테이블 | TBL-07 | `inference_event` |
+| 테이블 | TBL-10 | `decision_correction` |
 | 테이블 | TBL-11 | `alert` |
 
 #### 요청
@@ -222,6 +223,7 @@
 | `rule_version` | 문자열 | - | - | - | 판정 규칙 버전 (설정 `RULE_VERSION`) |
 | `recent[]` | 객체 배열 | - | - | - | 최신 결과 20건 (검사 실패 줄 포함), 칸은 API-06 목록 `results[]` 응답과 같음 |
 | `open_alerts[]` | 객체 배열 | - | - | - | OPEN 경보 최신 순, 칸은 API-09 응답과 같음 |
+| `resolved_alerts_today[]` | 객체 배열 | - | - | - | 오늘(한국시간) 해소된 경보, 최근 해소 순 (UNKNOWN 포함), 칸은 API-09 응답과 같음 |
 | `kpi` | 객체 | - | - | - | 오늘 KPI |
 | `kpi.date` | 날짜 | - | - | - | 오늘 (한국시간) |
 | `kpi.total` | 정수 | - | KPI-01 | - | 전체 검사 수, 오늘 검사 결과 수 (촬영 시각 기준) |
@@ -235,6 +237,11 @@
 | `kpi.avg_ai_ms` | 정수 | 가능 | KPI-08 | - | 평균 AI 응답시간, 단위 ms, 없으면 null |
 | `kpi.review_waiting` | 정수 | - | KPI-16 | - | 재검수 대기, 날짜 무관 |
 | `kpi.gap_open` | 참거짓 | - | - | - | OPEN 검사 공백 경보가 있으면 true |
+| `kpi.gap_minutes` | 정수 | - | KPI-13 | - | 검사 공백 시간, 단위 분, 경보마다 분 단위 올림 뒤 합계, 진행 중이면 지금까지 |
+| `kpi.final_ok` | 정수 | - | KPI-14 | - | 불량률 (최종 기준), 최종 판정 OK 수 |
+| `kpi.final_ng` | 정수 | - | KPI-14 | - | 불량률 (최종 기준), 최종 판정 NG 수 |
+| `kpi.final_defect_rate` | 실수 | 가능 | KPI-14 | - | 불량률 (최종 기준), 단위 %, 분모(최종 OK + NG) 0이면 null |
+| `kpi.correction_count` | 정수 | - | KPI-15 | - | 정정 건수, 정정 시각 기준 |
 | `kpi.hourly[]` | 객체 배열 | - | KPI-09 | - | 시간대별 판정 수, 시간대별 1행 |
 | `kpi.hourly[].hour` | 정수 | - | KPI-09 | - | 시간대별 판정 수, 시 (한국시간 0~23) |
 | `kpi.hourly[].ok` | 정수 | - | KPI-09 | - | 시간대별 판정 수, OK 수 |
@@ -262,7 +269,7 @@
     "interval_sec": 60,
     "started_by": 2,
     "started_by_name": "작업자1",
-    "started_at": "2026-12-11T17:29:13.654891+09:00",
+    "started_at": "2026-12-15T10:59:51.010925+09:00",
     "ended_by": null,
     "ended_by_name": null,
     "ended_at": null,
@@ -273,7 +280,7 @@
       "id": 1,
       "device_code": "CAM-01",
       "device_role": "INSPECTION",
-      "last_seen_at": "2026-12-11T17:32:02.489450+09:00",
+      "last_seen_at": "2026-12-15T11:02:02.578969+09:00",
       "last_motion_at": null,
       "motion_started_at": null
     }
@@ -285,16 +292,19 @@
     {
       "id": 4,
       "status": "FAILED",
-      "scheduled_at": "2026-12-11T17:32:00+09:00",
+      "scheduled_at": "2026-12-15T11:02:00+09:00",
       "device_code": "CAM-01",
       "event_id": null,
       "captured_at": null,
       "decision": null,
       "final_decision": null,
+      "final_source": null,
       "max_confidence": null,
       "detect_count": null,
+      "reasons": null,
       "model_version": null,
-      "error_message": "FastAPI HTTP 500 x4"
+      "error_message": "FastAPI HTTP 500 x4",
+      "retry_count": 3
     }
   ],
   "open_alerts": [
@@ -307,14 +317,15 @@
       "message": "판정불가: 육안 재검수 필요",
       "gap_started_at": null,
       "gap_ended_at": null,
-      "created_at": "2026-12-11T17:30:02.584256+09:00",
+      "created_at": "2026-12-15T11:00:02.402116+09:00",
       "resolved_at": null,
       "resolved_by_name": null,
       "resolve_note": ""
     }
   ],
+  "resolved_alerts_today": [],
   "kpi": {
-    "date": "2026-12-11",
+    "date": "2026-12-15",
     "total": 3,
     "ok": 1,
     "ng": 1,
@@ -323,15 +334,20 @@
     "defect_rate_30m": 50.0,
     "unknown_rate": 33.3,
     "failure_rate": 25.0,
-    "avg_ai_ms": 3,
+    "avg_ai_ms": 4,
     "review_waiting": 1,
     "gap_open": false,
+    "gap_minutes": 0,
+    "final_ok": 1,
+    "final_ng": 1,
+    "final_defect_rate": 50.0,
+    "correction_count": 0,
     "hourly": [
       {
-        "hour": 17,
+        "hour": 10,
         "ok": 1,
-        "ng": 1,
-        "unknown": 1
+        "ng": 0,
+        "unknown": 0
       }
     ]
   }
@@ -371,6 +387,7 @@
 | 테이블 | TBL-03 | `ai_model` |
 | 테이블 | TBL-05 | `inspection_job` |
 | 테이블 | TBL-07 | `inference_event` |
+| 테이블 | TBL-10 | `decision_correction` |
 
 #### 요청
 
@@ -398,10 +415,13 @@
 | `results[].captured_at` | 시각 | 가능 | TBL-07-C11 | `inference_event.captured_at` | 촬영일시 |
 | `results[].decision` | 문자열 | 가능 | TBL-07-C07 | `inference_event.decision` | AI판정 |
 | `results[].final_decision` | 문자열 | - | - | - | 최종 판정 = 가장 최근 정정 → 재검수 → AI 판정 (조회할 때 계산) |
+| `results[].final_source` | 문자열 | - | - | - | 최종 판정 출처 CORRECTION · REVIEW · AI (조회할 때 계산), 검사 실패 줄은 null |
 | `results[].max_confidence` | 실수 | 가능 | TBL-07-C06 | `inference_event.max_confidence` | 최고신뢰도 |
 | `results[].detect_count` | 정수 | 가능 | TBL-07-C09 | `inference_event.detect_count` | 검출수 |
+| `results[].reasons` | JSON | 가능 | TBL-07-C10 | `inference_event.reasons` | 판정근거, 판정 근거 |
 | `results[].model_version` | 문자열 | 가능 | TBL-03-C04 | `ai_model.model_version` | 모델버전 |
 | `results[].error_message` | 문자열 | - | TBL-05-C09 | `inspection_job.error_message` | 오류메시지 |
+| `results[].retry_count` | 정수 | - | TBL-05-C10 | `inspection_job.retry_count` | 재시도횟수, 재시도 수 (시도 수 − 1) |
 
 #### 상태 코드
 
@@ -430,16 +450,19 @@
     {
       "id": 4,
       "status": "FAILED",
-      "scheduled_at": "2026-12-11T17:32:00+09:00",
+      "scheduled_at": "2026-12-15T11:02:00+09:00",
       "device_code": "CAM-01",
       "event_id": null,
       "captured_at": null,
       "decision": null,
       "final_decision": null,
+      "final_source": null,
       "max_confidence": null,
       "detect_count": null,
+      "reasons": null,
       "model_version": null,
-      "error_message": "FastAPI HTTP 500 x4"
+      "error_message": "FastAPI HTTP 500 x4",
+      "retry_count": 3
     }
   ]
 }
@@ -477,6 +500,7 @@
 | 테이블 | TBL-02 | `device` |
 | 테이블 | TBL-03 | `ai_model` |
 | 테이블 | TBL-05 | `inspection_job` |
+| 테이블 | TBL-06 | `raw_inference_log` |
 | 테이블 | TBL-07 | `inference_event` |
 | 테이블 | TBL-08 | `detection_result` |
 | 테이블 | TBL-10 | `decision_correction` |
@@ -499,14 +523,18 @@
 | `captured_at` | 시각 | 가능 | TBL-07-C11 | `inference_event.captured_at` | 촬영일시 |
 | `decision` | 문자열 | 가능 | TBL-07-C07 | `inference_event.decision` | AI판정 |
 | `final_decision` | 문자열 | - | - | - | 최종 판정 = 가장 최근 정정 → 재검수 → AI 판정 (조회할 때 계산) |
+| `final_source` | 문자열 | - | - | - | 최종 판정 출처 CORRECTION · REVIEW · AI (조회할 때 계산), 검사 실패 줄은 null |
 | `max_confidence` | 실수 | 가능 | TBL-07-C06 | `inference_event.max_confidence` | 최고신뢰도 |
 | `detect_count` | 정수 | 가능 | TBL-07-C09 | `inference_event.detect_count` | 검출수 |
+| `reasons` | JSON | 가능 | TBL-07-C10 | `inference_event.reasons` | 판정근거, 판정 근거 |
 | `model_version` | 문자열 | 가능 | TBL-03-C04 | `ai_model.model_version` | 모델버전 |
 | `error_message` | 문자열 | - | TBL-05-C09 | `inspection_job.error_message` | 오류메시지 |
+| `retry_count` | 정수 | - | TBL-05-C10 | `inspection_job.retry_count` | 재시도횟수, 재시도 수 (시도 수 − 1) |
+| `request_key` | UUIDField | - | TBL-05-C04 | `inspection_job.request_key` | 요청키 |
 | `frame_ref` | 문자열 | 가능 | TBL-07-C04 | `inference_event.frame_ref` | 프레임경로 |
 | `predicted_label` | 문자열 | 가능 | TBL-07-C05 | `inference_event.predicted_label` | 예측라벨 |
-| `reasons` | JSON | 가능 | TBL-07-C10 | `inference_event.reasons` | 판정근거 |
 | `rule_version` | 문자열 | 가능 | TBL-07-C08 | `inference_event.rule_version` | 판정규칙버전 |
+| `recorded_at` | 시각 | 가능 | TBL-07-C12 | `inference_event.recorded_at` | 기록일시 |
 | `detections[]` | 객체 배열 | 가능 | - | - | 이물 목록 (0.3 이상 박스) |
 | `detections[].id` | 정수 | - | TBL-08-C01 | `detection_result.id` | ID |
 | `detections[].class_id` | 정수 | - | TBL-08-C03 | `detection_result.class_id` | 클래스ID |
@@ -515,8 +543,12 @@
 | `detections[].bbox` | JSON | - | TBL-08-C06 | `detection_result.bbox` | 박스좌표 |
 | `review` | 객체 | 가능 | - | - | 재검수, 없으면 null, 칸은 API-07 응답과 같음 |
 | `corrections[]` | 객체 배열 | 가능 | - | - | 정정 이력 (오래된 순), 칸은 API-08 응답과 같음 |
-| `retry_count` | 정수 | - | TBL-05-C10 | `inspection_job.retry_count` | 재시도횟수 |
 | `finished_at` | 시각 | 가능 | TBL-05-C14 | `inspection_job.finished_at` | 완료일시 |
+| `attempts[]` | 객체 배열 | 가능 | - | - | AI 호출 시도 (시도 번호 순), 호출 전에 멈춘 요청은 빈 배열 |
+| `attempts[].attempt_no` | 정수 | - | TBL-06-C03 | `raw_inference_log.attempt_no` | 시도번호 |
+| `attempts[].http_status` | 정수 | 가능 | TBL-06-C06 | `raw_inference_log.http_status` | HTTP상태코드, 타임아웃 · 연결 실패면 null |
+| `attempts[].requested_at` | 시각 | - | TBL-06-C07 | `raw_inference_log.requested_at` | 요청일시 |
+| `attempts[].received_at` | 시각 | - | TBL-06-C08 | `raw_inference_log.received_at` | 수신일시 |
 
 #### 상태 코드
 
@@ -524,6 +556,7 @@
 |---|---|---|---|
 | 200 | 상세 | 응답 표 | API-06-V07 |
 | 200 | 정정 뒤 상세: `final_decision`이 정정 값 | 응답 표 | API-06-V10 |
+| 200 | 검사 실패 상세: `attempts` 시도 4줄 | 응답 표 | API-06-V11 |
 | 404 | 없는 요청, PENDING·RUNNING 요청 | `{"detail": "No InspectionJob matches the given query."}` | API-06-V08 |
 | 401 | 토큰 없음 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | 인증개발 07 4장 |
 
@@ -537,22 +570,26 @@
 {
   "id": 3,
   "status": "SUCCESS",
-  "scheduled_at": "2026-12-11T17:31:00+09:00",
+  "scheduled_at": "2026-12-15T11:01:00+09:00",
   "device_code": "CAM-01",
   "event_id": 3,
-  "captured_at": "2026-12-11T17:31:02+09:00",
+  "captured_at": "2026-12-15T11:01:02+09:00",
   "decision": "NG",
   "final_decision": "NG",
+  "final_source": "AI",
   "max_confidence": 0.91,
   "detect_count": 1,
-  "model_version": "mock",
-  "error_message": "",
-  "frame_ref": "frames/2026/12/11/173102.jpg",
-  "predicted_label": "foreign_object",
   "reasons": [
     "foreign_object:plastic_stone_metal:0.91"
   ],
+  "model_version": "mock",
+  "error_message": "",
+  "retry_count": 0,
+  "request_key": "bfc17f73-6c7f-5f2f-b9a4-f2d00793a2d3",
+  "frame_ref": "frames/2026/12/15/110102.jpg",
+  "predicted_label": "foreign_object",
   "rule_version": "R1.0",
+  "recorded_at": "2026-12-15T11:01:02.768419+09:00",
   "detections": [
     {
       "id": 1,
@@ -566,8 +603,15 @@
   ],
   "review": null,
   "corrections": [],
-  "retry_count": 0,
-  "finished_at": "2026-12-11T17:31:02.552919+09:00"
+  "finished_at": "2026-12-15T11:01:02.768163+09:00",
+  "attempts": [
+    {
+      "attempt_no": 1,
+      "http_status": 200,
+      "requested_at": "2026-12-15T11:01:02.760665+09:00",
+      "received_at": "2026-12-15T11:01:02.764522+09:00"
+    }
+  ]
 }
 ```
 
@@ -646,7 +690,7 @@
   "note": "흐림, 육안 정상",
   "reviewer": 2,
   "reviewer_name": "작업자1",
-  "reviewed_at": "2026-12-11T17:32:09.749771+09:00"
+  "reviewed_at": "2026-12-15T11:02:09.864322+09:00"
 }
 ```
 
@@ -728,7 +772,7 @@
   "correction_reason": "사진에 비닐 조각 보임",
   "corrected_by": 1,
   "corrected_by_name": "관리자1",
-  "corrected_at": "2026-12-11T17:32:09.768839+09:00"
+  "corrected_at": "2026-12-15T11:02:09.883838+09:00"
 }
 ```
 
@@ -811,8 +855,8 @@
   "message": "감시 카메라 점검: 움직임 5분 없음",
   "gap_started_at": null,
   "gap_ended_at": null,
-  "created_at": "2026-12-11T17:34:34.933030+09:00",
-  "resolved_at": "2026-12-11T17:34:35.055222+09:00",
+  "created_at": "2026-12-15T11:05:12.573209+09:00",
+  "resolved_at": "2026-12-15T11:05:12.719152+09:00",
   "resolved_by_name": "관리자1",
   "resolve_note": "렌즈 가림 치움"
 }
@@ -887,8 +931,8 @@
     "last_seen_at": null,
     "last_motion_at": null,
     "motion_started_at": null,
-    "created_at": "2026-12-11T17:29:13.562345+09:00",
-    "updated_at": "2026-12-11T17:29:13.562388+09:00"
+    "created_at": "2026-12-15T10:59:50.925623+09:00",
+    "updated_at": "2026-12-15T10:59:50.925646+09:00"
   }
 ]
 ```
@@ -968,8 +1012,8 @@
   "last_seen_at": null,
   "last_motion_at": null,
   "motion_started_at": null,
-  "created_at": "2026-12-11T17:29:13.562345+09:00",
-  "updated_at": "2026-12-11T17:29:13.562388+09:00"
+  "created_at": "2026-12-15T10:59:50.925623+09:00",
+  "updated_at": "2026-12-15T10:59:50.925646+09:00"
 }
 ```
 
@@ -1041,8 +1085,8 @@
   "last_seen_at": null,
   "last_motion_at": null,
   "motion_started_at": null,
-  "created_at": "2026-12-11T17:29:13.586887+09:00",
-  "updated_at": "2026-12-11T17:29:13.608327+09:00"
+  "created_at": "2026-12-15T10:59:50.950012+09:00",
+  "updated_at": "2026-12-15T10:59:50.971624+09:00"
 }
 ```
 
@@ -1115,10 +1159,163 @@
     "message": "감시 카메라 점검: 움직임 5분 없음",
     "gap_started_at": null,
     "gap_ended_at": null,
-    "created_at": "2026-12-11T17:34:34.933030+09:00",
-    "resolved_at": "2026-12-11T17:34:35.055222+09:00",
+    "created_at": "2026-12-15T11:05:12.573209+09:00",
+    "resolved_at": "2026-12-15T11:05:12.719152+09:00",
     "resolved_by_name": "관리자1",
     "resolve_note": "렌즈 가림 치움"
+  }
+]
+```
+
+
+### API-19 `GET /api/v1/reviews/`
+
+| 항목 | 내용 |
+|---|---|
+| API 이름 | 재검수 목록 |
+| View · 함수 | `ReviewViewSet.list()` |
+| 요청 Serializer | `ReviewListQuerySerializer` |
+| 응답 Serializer | `ReviewListSerializer` |
+| Service | `review_list()`, `final_decision_fields()` |
+
+#### 연결
+
+| 구분 | ID | 이름 |
+|---|---|---|
+| 기능 | F-014 | 육안 재검수 기록 |
+| 화면 요소 | SCR-04-E08 | 오늘 처리한 재검수 |
+| 화면 요소 | SCR-05-E06 | 재검수 · 정정 확인 |
+| 테이블 | TBL-01 | `accounts_user` |
+| 테이블 | TBL-02 | `device` |
+| 테이블 | TBL-07 | `inference_event` |
+| 테이블 | TBL-09 | `manual_review` |
+| 테이블 | TBL-10 | `decision_correction` |
+
+#### 요청
+
+| 칸 | 위치 | 타입 | 필수 | 규칙 | 컬럼 ID | 테이블.컬럼 |
+|---|---|---|---|---|---|---|
+| `date` | 쿼리 | 날짜 | 선택 | YYYY-MM-DD, 없으면 오늘. 한국시간 재검수 시각 날짜로 거름 | TBL-09-C06 | `manual_review.reviewed_at` |
+
+#### 응답
+
+| 칸 | 타입 | null | 컬럼 · KPI ID | 테이블.컬럼 | 논리명 · 값 |
+|---|---|---|---|---|---|
+| `[]` | 객체 배열 | - | - | - | 한 줄 = 재검수 1건, 최근 재검수 순, 페이지 없음 |
+| `[].id` | 정수 | - | TBL-09-C01 | `manual_review.id` | ID |
+| `[].job_id` | 정수 | - | TBL-07-C02 | `inference_event.job_id` | 요청ID, 검사 요청 id (상세 · 정정 주소) |
+| `[].event_id` | 정수 | - | TBL-09-C02 | `manual_review.inference_event_id` | 검사결과ID, 검사 결과 id |
+| `[].captured_at` | 시각 | - | TBL-07-C11 | `inference_event.captured_at` | 촬영일시 |
+| `[].device_code` | 문자열 | - | TBL-02-C02 | `device.device_code` | 장치코드 |
+| `[].review_decision` | 문자열 | - | TBL-09-C04 | `manual_review.review_decision` | 재검수판정, OK · NG |
+| `[].note` | 문자열 | - | TBL-09-C05 | `manual_review.note` | 비고 |
+| `[].reviewer_name` | 문자열 | - | TBL-01-C04 | `accounts_user.full_name` | 성명 |
+| `[].reviewed_at` | 시각 | - | TBL-09-C06 | `manual_review.reviewed_at` | 검수일시 |
+| `[].final_decision` | 문자열 | - | - | - | 최종 판정 OK · NG (재검수 뒤 정정이 있으면 정정 판정, 조회할 때 계산) |
+| `[].final_source` | 문자열 | - | - | - | 최종 판정 출처 REVIEW · CORRECTION (조회할 때 계산, 정정을 짝수 번 해 판정이 같아져도 CORRECTION) |
+
+#### 상태 코드
+
+| 코드 | 조건 | 본문 | 검증 ID |
+|---|---|---|---|
+| 200 | 오늘 재검수 목록 | 응답 표 | API-19-V01 |
+| 200 | 재검수가 없는 날: 빈 배열 | 응답 표 | API-19-V02 |
+| 400 | 날짜 형식 오류 | `{"date": ["Date의 포멧이 잘못되었습니다. 이 형식들 중 한가지를 사용하세요: YYYY-MM-DD."]}` | API-19-V03 |
+| 401 | 토큰 없음 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | API-19-V04 |
+
+#### JSON 예시 (API-19-V01)
+
+요청 `GET /api/v1/reviews/`
+
+응답 200
+
+```json
+[
+  {
+    "id": 1,
+    "job_id": 2,
+    "event_id": 2,
+    "captured_at": "2026-12-15T11:00:02+09:00",
+    "device_code": "CAM-01",
+    "review_decision": "OK",
+    "note": "흐림, 육안 정상",
+    "reviewer_name": "작업자1",
+    "reviewed_at": "2026-12-15T11:02:09.864322+09:00",
+    "final_decision": "OK",
+    "final_source": "REVIEW"
+  }
+]
+```
+
+
+### API-20 `GET /api/v1/corrections/`
+
+| 항목 | 내용 |
+|---|---|
+| API 이름 | 정정 이력 |
+| View · 함수 | `CorrectionViewSet.list()` |
+| 요청 Serializer | `CorrectionListQuerySerializer` |
+| 응답 Serializer | `CorrectionListSerializer` |
+| Service | `correction_list()` |
+
+#### 연결
+
+| 구분 | ID | 이름 |
+|---|---|---|
+| 기능 | F-023 | 판정 정정 |
+| 화면 요소 | SCR-05-E06 | 재검수 · 정정 확인 |
+| 테이블 | TBL-01 | `accounts_user` |
+| 테이블 | TBL-07 | `inference_event` |
+| 테이블 | TBL-10 | `decision_correction` |
+
+#### 요청
+
+| 칸 | 위치 | 타입 | 필수 | 규칙 | 컬럼 ID | 테이블.컬럼 |
+|---|---|---|---|---|---|---|
+| `date` | 쿼리 | 날짜 | 선택 | YYYY-MM-DD, 없으면 오늘. 한국시간 정정 시각 날짜로 거름 | TBL-10-C07 | `decision_correction.corrected_at` |
+
+#### 응답
+
+| 칸 | 타입 | null | 컬럼 · KPI ID | 테이블.컬럼 | 논리명 · 값 |
+|---|---|---|---|---|---|
+| `[]` | 객체 배열 | - | - | - | 한 줄 = 정정 1건, 최근 정정 순, 페이지 없음 |
+| `[].id` | 정수 | - | TBL-10-C01 | `decision_correction.id` | ID |
+| `[].job_id` | 정수 | - | TBL-07-C02 | `inference_event.job_id` | 요청ID, 검사 요청 id (상세 주소) |
+| `[].event_id` | 정수 | - | TBL-10-C02 | `decision_correction.inference_event_id` | 검사결과ID, 검사 결과 id |
+| `[].captured_at` | 시각 | - | TBL-07-C11 | `inference_event.captured_at` | 촬영일시 |
+| `[].before_decision` | 문자열 | - | TBL-10-C04 | `decision_correction.before_decision` | 정정전판정, OK · NG |
+| `[].after_decision` | 문자열 | - | TBL-10-C05 | `decision_correction.after_decision` | 정정후판정, OK · NG |
+| `[].correction_reason` | 문자열 | - | TBL-10-C06 | `decision_correction.correction_reason` | 정정사유 |
+| `[].corrected_by_name` | 문자열 | - | TBL-01-C04 | `accounts_user.full_name` | 성명 |
+| `[].corrected_at` | 시각 | - | TBL-10-C07 | `decision_correction.corrected_at` | 정정일시 |
+
+#### 상태 코드
+
+| 코드 | 조건 | 본문 | 검증 ID |
+|---|---|---|---|
+| 200 | 오늘 정정 이력 | 응답 표 | API-20-V01 |
+| 400 | 날짜 형식 오류 | `{"date": ["Date의 포멧이 잘못되었습니다. 이 형식들 중 한가지를 사용하세요: YYYY-MM-DD."]}` | API-20-V02 |
+| 403 | 작업자 | `{"detail": "관리자만 사용할 수 있습니다."}` | API-20-V03 |
+| 401 | 토큰 없음 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | API-20-V04 |
+
+#### JSON 예시 (API-20-V01)
+
+요청 `GET /api/v1/corrections/`
+
+응답 200
+
+```json
+[
+  {
+    "id": 1,
+    "job_id": 1,
+    "event_id": 1,
+    "captured_at": "2026-12-15T10:59:51+09:00",
+    "before_decision": "OK",
+    "after_decision": "NG",
+    "correction_reason": "사진에 비닐 조각 보임",
+    "corrected_by_name": "관리자1",
+    "corrected_at": "2026-12-15T11:02:09.883838+09:00"
   }
 ]
 ```

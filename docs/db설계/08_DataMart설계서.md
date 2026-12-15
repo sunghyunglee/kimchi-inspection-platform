@@ -9,7 +9,7 @@
 
 ## 1. ERD
 
-![ERD v1.0](./images/erd-v1.0.png)
+![ERD v1.0](../images/erd-v1.0.png)
 
 ## 2. 집계 테이블 목록
 
@@ -27,7 +27,7 @@
 | 갱신 시점 | 마감 집계 실행마다 1줄 INSERT (수정 없음) |
 | 용도 | 누가 언제 마감했는지, 원본 건수로 `mart_daily` 합계 검증 |
 
-![TBL-12 mart_snapshot ERD](./images/erd-parts/TBL-12_mart_snapshot.png)
+![TBL-12 mart_snapshot ERD](../images/erd-parts/TBL-12_mart_snapshot.png)
 
 | 컬럼 ID | 컬럼 | 항목명 | 자료형 | Key | 구분 |
 |---|---|---|---|---|---|
@@ -49,7 +49,7 @@
 | 검증 | `total_count` = `mart_snapshot.source_count`, `total_count` = `ok_count` + `ng_count` + `unknown_count` = `final_ok_count` + `final_ng_count` |
 | 비율 | 저장하지 않고 조회할 때 계산 (분모 0이면 N/A) |
 
-![TBL-13 mart_daily ERD](./images/erd-parts/TBL-13_mart_daily.png)
+![TBL-13 mart_daily ERD](../images/erd-parts/TBL-13_mart_daily.png)
 
 | 컬럼 ID | 컬럼 | 항목명 | 자료형 | Key | 구분 |
 |---|---|---|---|---|---|
@@ -77,7 +77,7 @@
 | 재집계 | 종류별 행 갱신, 이번 집계에 검출이 없는 종류 행 삭제 |
 | 검증 | 날짜별 `detect_count` 합계 = 같은 날짜 `detection_result` 건수, `event_count` ≤ `detect_count` |
 
-![TBL-14 mart_defect_daily ERD](./images/erd-parts/TBL-14_mart_defect_daily.png)
+![TBL-14 mart_defect_daily ERD](../images/erd-parts/TBL-14_mart_defect_daily.png)
 
 | 컬럼 ID | 컬럼 | 항목명 | 자료형 | Key | 구분 |
 |---|---|---|---|---|---|
