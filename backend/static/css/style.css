@@ -296,6 +296,68 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
 .review-form .btn-primary:disabled, .review-form .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 결과 · 판정을 고르기 전: 눌리지 않는 모양 */
 .review-form .rule-note { margin-top: 8px; }
 
+/* SCR-05 관리자 대시보드 (공통 헤더 지금 영역 · 관리자 탭 포함) */
+.app-nav a[aria-current="page"] { color: var(--text); font-weight: 600; }
+.dashboard-layout { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr) minmax(0, 4fr); grid-template-areas: "camera kpi alerts" "review failure alerts" "stats stats close"; gap: 16px; align-items: start; }
+.dashboard-layout > #cameraPanel { grid-area: camera; } /* 카메라 관리 화면에도 #alertPanel이 있어 대시보드 안으로 한정 */
+.dashboard-layout > #kpiPanel { grid-area: kpi; }
+.dashboard-layout > #alertPanel { grid-area: alerts; }
+.dashboard-layout > #reviewPanel { grid-area: review; }
+.dashboard-layout > #failurePanel { grid-area: failure; }
+.dashboard-layout > #statsPanel { grid-area: stats; }
+.dashboard-layout > #closePanel { grid-area: close; }
+.dashboard-layout .panel { padding: 18px; }
+.dashboard-layout .panel-head h3 { margin: 0; font-size: 16px; }
+.dashboard-layout h4 { margin: 16px 0 8px; font-size: 13px; }
+.dashboard-layout .data-table th, .dashboard-layout .data-table td { padding: 8px 5px; } /* 칸이 많아 표 칸을 조금 좁힘 */
+.scroll-box { max-height: 260px; overflow-y: auto; }
+.camera-cards { display: grid; gap: 12px; }
+.camera-card { display: grid; gap: 8px; padding: 12px 14px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.camera-card[data-state="gap"] { border-color: var(--orange); box-shadow: inset 4px 0 0 var(--orange); }
+.camera-card h4 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: 14px; }
+.camera-card .info-list { gap: 6px 16px; font-size: 13px; }
+.camera-missing { margin: 0; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); }
+.session-line { margin: 12px 0 0; font-size: 12px; }
+.state-badge { display: inline-block; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; font-weight: 600; }
+.state-badge[data-state="flow"] { color: var(--ok); border-color: var(--ok); }
+.state-badge[data-state="noflow"] { color: var(--muted); }
+.state-badge[data-state="INSPECTION_GAP"] { color: var(--orange); border-color: var(--orange); }
+.state-badge[data-state="MONITOR_CHECK"], .state-badge[data-state="UNKNOWN"] { color: var(--yellow); border-color: var(--yellow); }
+.state-badge[data-state="MONITOR_OFFLINE"] { color: var(--error); border-color: var(--error); }
+.dashboard-layout .kpi-value { font-size: 20px; }
+a.kpi-cell { color: inherit; text-decoration: none; }
+a.kpi-cell:hover, a.kpi-cell:focus-visible { border-color: var(--primary-hover); }
+.unknown-line { display: block; margin-bottom: 8px; padding: 10px 12px; background: var(--card); border: 1px solid var(--yellow); border-radius: 8px; color: var(--yellow); font-size: 13px; text-decoration: none; }
+.unknown-line:hover { border-color: var(--text); }
+.alert-cards { display: grid; gap: 8px; }
+.alert-cards:empty { display: none; }
+.resolve-form { display: grid; gap: 4px; margin-top: 4px; }
+.resolve-form label { color: var(--muted); font-size: 12px; }
+.resolve-form textarea { padding: 8px 10px; background: var(--input); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font: inherit; resize: vertical; }
+.resolve-form textarea::placeholder { color: var(--placeholder); }
+.resolve-form textarea:focus { outline: 2px solid var(--primary-hover); border-color: transparent; }
+.resolve-form textarea:read-only { opacity: 0.6; }
+.resolve-form .form-error { color: var(--error); }
+.resolve-form .field-error:empty, .resolve-form .form-error:empty { display: none; }
+.resolve-actions { display: flex; align-items: center; gap: 10px; }
+.alert-card .resolve-actions .btn-primary { flex: none; margin-top: 0; }
+.resolve-actions p { font-size: 11px; }
+.correction-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.correction-list li { padding: 8px 10px; background: var(--card); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.correction-list li[data-job-id] { cursor: pointer; }
+.correction-list li[data-job-id]:hover { outline: 1px solid var(--border); }
+.correction-list li[data-job-id]:focus-visible { outline: 2px solid var(--primary-hover); }
+.failure-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.attempt-box { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.attempt-box > p { margin: 0; font-size: 12px; }
+.attempt-error { overflow-wrap: anywhere; }
+.more-link { display: inline-block; margin-top: 8px; font-size: 12px; }
+.attempt-box .more-link { margin-top: 0; }
+.stat-placeholder { display: grid; place-items: center; min-height: 140px; margin: 0; border: 1px dashed var(--border); border-radius: 8px; text-align: center; }
+.close-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.close-actions .btn-primary, .close-actions .btn-primary:hover { margin-top: 0; padding: 9px 24px; background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 늘 꺼짐: 눌리지 않는 모양 */
+.close-actions p { margin: 0; font-size: 12px; }
+
 @media (max-width: 860px) {
     .auth { grid-template-columns: 1fr; margin: 16px; }
 }
@@ -313,4 +375,13 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
     #todayPanel { grid-area: today; }
     .live-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "status" "judge" "alerts" "kpi"; }
     .kpi-body { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 1299px) {
+    .dashboard-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "camera alerts" "kpi alerts" "review failure" "stats close"; }
+}
+
+@media (max-width: 1100px) {
+    .dashboard-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "camera" "alerts" "kpi" "review" "failure" "close" "stats"; } /* 1열: 조치할 것 먼저 */
+    .failure-body { grid-template-columns: minmax(0, 1fr); }
 }

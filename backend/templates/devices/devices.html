@@ -7,9 +7,16 @@
 
 {% block content %}
 {# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김) → 역할 표시는 data-device-role #}
+<!-- SCR-05-E01 관리자 탭 (숫자는 대시보드 화면에서만) -->
+<nav class="tab-menu admin-tabs" aria-label="관리자">
+    <a class="tab" href="/dashboard/">대시보드</a>
+    <a class="tab is-current" href="/dashboard/devices/" aria-current="page">카메라 관리</a>
+    <a class="tab" href="/inspection/">작업자 화면 ↗</a>
+</nav>
+
 <section class="page-bar">
     <h2>카메라 관리</h2>
-    <!-- SCR-06-E06 모델 표시 (상단 바로 옮기는 것은 SCR-05) -->
+    <!-- SCR-06-E06 모델 표시 (각 화면 머리 줄, SCR-05 결정 ③) -->
     <span id="modelBadge" class="badge">사용 중 모델 확인 중</span>
     <span id="clockText" class="muted"></span>
     <span id="lastUpdated" class="muted"></span>

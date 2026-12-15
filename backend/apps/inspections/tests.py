@@ -444,10 +444,83 @@ class PageShellTest(TestCase):
         self.assertNotIn("data-role", content)
 
     def test_dashboard_page(self):
+        # SCR-05 관리자 대시보드: 값은 dashboard.js가 실시간 현황 · 재검수 · 정정 · 실패 목록 API로 채움
+        # 역할 확인은 dashboard.js의 loadCurrentUser("ADMIN") (작업자는 /inspection/ 으로), 실제 권한 검사는 API
         response = self.client.get(reverse("dashboard-page"))
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "inspections/dashboard.html")
-        self.assertContains(response, 'loadCurrentUser("ADMIN")')
+        for element_id in [
+            "openAlertCount",
+            "modelBadge",
+            "lastLoaded",
+            "refreshButton",
+            "pageMessage",
+            "cameraCards",
+            "sessionLine",
+            "kpiGrid",
+            "unknownLine",
+            "alertCards",
+            "alertEmpty",
+            "resolvedTableBody",
+            "reviewTableBody",
+            "correctionList",
+            "failureSummary",
+            "failureTableBody",
+            "failureMore",
+            "attemptTableBody",
+            "attemptEmpty",
+            "closeChecks",
+            "closeButton",
+        ]:
+            self.assertContains(response, f'id="{element_id}"')
+        # 관리자 탭 3개: 대시보드(열린 경보 수) · 카메라 관리 · 작업자 화면
+        self.assertContains(
+            response,
+            '<a class="tab is-current" href="/dashboard/" aria-current="page">대시보드 <span id="openAlertCount"',
+        )
+        self.assertContains(
+            response, '<a class="tab" href="/dashboard/devices/">카메라 관리</a>'
+        )
+        self.assertContains(
+            response, '<a class="tab" href="/inspection/">작업자 화면 ↗</a>'
+        )
+        # 마감은 집계 단계에서 연결: [마감]은 늘 꺼짐
+        self.assertContains(
+            response,
+            '<button type="button" id="closeButton" class="btn-primary" disabled',
+        )
+        content = response.content.decode()
+        self.assertLess(
+            content.index("js/judgment.js"), content.index("js/dashboard.js")
+        )
+
+    def test_dashboard_page_elements_do_not_use_data_role(self):
+        response = self.client.get(reverse("dashboard-page"))
+        content = response.content.decode().split("</header>", 1)[1]
+        self.assertNotIn("data-role", content)
+
+    def test_header_marks_current_area(self):
+        # 공통 헤더 메뉴 2개: /dashboard/… 은 관리자, 그 밖은 검사 시스템이 지금 영역 (관리자 링크는 작업자에게 api.js가 숨김)
+        response = self.client.get(reverse("inspection-review-page"))
+        self.assertContains(
+            response,
+            '<a href="/inspection/" aria-current="page">검사 시스템</a>',
+            html=True,
+        )
+        self.assertContains(
+            response,
+            '<a href="/dashboard/" data-role="ADMIN" hidden>관리자</a>',
+            html=True,
+        )
+        response = self.client.get(reverse("dashboard-page"))
+        self.assertContains(
+            response, '<a href="/inspection/">검사 시스템</a>', html=True
+        )
+        self.assertContains(
+            response,
+            '<a href="/dashboard/" data-role="ADMIN" hidden aria-current="page">관리자</a>',
+            html=True,
+        )
 
 
 class SessionAPITest(APITestCase):

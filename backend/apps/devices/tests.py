@@ -310,14 +310,24 @@ class DevicePageTest(TestCase):
             self.assertContains(response, f'id="{element_id}"')
         self.assertContains(response, "js/devices.js")
 
-    def test_header_has_admin_link(self):
-        # 관리자 메뉴에 카메라 관리 (작업자에게는 api.js가 숨김)
+    def test_header_and_admin_tabs(self):
+        # 공통 헤더는 「관리자」 메뉴가 지금 영역 (작업자에게는 api.js가 숨김),
+        # 카메라 관리는 관리자 탭에서 (SCR-05 결정 ③, 열린 경보 숫자는 대시보드에서만)
         response = self.client.get(self.url)
         self.assertContains(
             response,
-            '<a href="/dashboard/devices/" data-role="ADMIN" hidden>카메라 관리</a>',
+            '<a href="/dashboard/" data-role="ADMIN" hidden aria-current="page">관리자</a>',
             html=True,
         )
+        self.assertContains(
+            response,
+            '<a class="tab is-current" href="/dashboard/devices/" aria-current="page">카메라 관리</a>',
+            html=True,
+        )
+        self.assertContains(
+            response, '<a class="tab" href="/dashboard/">대시보드</a>', html=True
+        )
+        self.assertNotContains(response, 'id="openAlertCount"')
 
     def test_page_elements_do_not_use_data_role(self):
         # api.js loadCurrentUser가 [data-role] 요소를 역할에 따라 숨김 → 화면 요소는 data-device-role
