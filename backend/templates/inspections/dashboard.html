@@ -1,16 +1,194 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}관리자 대시보드 · 김치 배추 이물 검사 시스템{% endblock %}
 
 {% block header %}{% include "includes/app_header.html" %}{% endblock %}
 
 {% block content %}
-<section class="panel">
+{# 이 화면 요소에는 data-role을 쓰지 않음 (api.js loadCurrentUser가 [data-role]을 역할에 따라 숨김) → 카메라 역할은 data-device-role #}
+<!-- SCR-05-E01 관리자 탭 (대시보드 숫자 = 열린 경보 수, 판정불가 포함, 0이면 숨김) -->
+<nav class="tab-menu admin-tabs" aria-label="관리자">
+    <a class="tab is-current" href="/dashboard/" aria-current="page">대시보드 <span id="openAlertCount" class="tab-count" hidden></span></a>
+    <a class="tab" href="/dashboard/devices/">카메라 관리</a>
+    <a class="tab" href="/inspection/">작업자 화면 ↗</a>
+</nav>
+
+<!-- 머리 줄: 모델 배지 · 현재 시간 · 마지막 갱신 · [새로고침] (10초 자동 갱신, 실시간 연결 배지는 WebSocket 단계) -->
+<section class="page-bar">
     <h2>관리자 대시보드</h2>
-    <p class="muted">경보 · 마감 · 카메라 관리 화면은 각 화면 단계에서 채웁니다.</p>
+    <span id="modelBadge" class="badge" hidden></span>
+    <span id="clockText" class="muted"></span>
+    <span id="lastLoaded" class="muted refresh-state">불러오는 중…</span>
+    <button type="button" id="refreshButton" class="btn-ghost btn-small" disabled>불러오는 중…</button>
 </section>
+<p id="pageMessage" class="form-message" role="status"></p>
+
+<div class="dashboard-layout">
+    <!-- SCR-05-E02 카메라 상태 (사용 중 카메라, 세션 줄) -->
+    <section id="cameraPanel" class="panel">
+        <div class="panel-head">
+            <h3>카메라 상태</h3>
+            <span id="cameraSummary" class="muted panel-hint"></span>
+        </div>
+        <div id="cameraCards" class="camera-cards">
+            <p class="muted">불러오는 중…</p>
+        </div>
+        <p id="sessionLine" class="muted session-line"></p>
+    </section>
+
+    <!-- SCR-05-E03 오늘 KPI · 두 기준 (AI 판정과 최종 판정) -->
+    <section id="kpiPanel" class="panel">
+        <div class="panel-head">
+            <h3>오늘 KPI · 두 기준</h3>
+            <span id="kpiNote" class="muted panel-hint">오늘 (한국 시간 0시부터) · 최종 = 정정 → 재검수 → AI</span>
+        </div>
+        <p id="kpiMessage" class="muted" hidden></p>
+        <div id="kpiGrid" class="kpi-grid">
+            <div class="kpi-cell" data-kpi="total"><span class="kpi-label">오늘 검사 수</span><strong class="kpi-value">-</strong><span class="kpi-unit">건</span></div>
+            <div class="kpi-cell" data-kpi="ai"><span class="kpi-label">AI 판정</span><strong class="kpi-value">-</strong><span class="kpi-unit">OK · NG · UNKNOWN</span></div>
+            <div class="kpi-cell" data-kpi="final"><span class="kpi-label">최종 판정</span><strong class="kpi-value">-</strong><span class="kpi-unit">OK · NG</span></div>
+            <div class="kpi-cell" data-kpi="defect"><span class="kpi-label">불량률 AI / 최종</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+            <a class="kpi-cell" data-kpi="review" href="/inspection/reviews/" title="재검수 화면으로"><span class="kpi-label">재검수 대기</span><strong class="kpi-value">-</strong><span class="kpi-unit">건</span></a>
+            <div class="kpi-cell" data-kpi="correction"><span class="kpi-label">정정</span><strong class="kpi-value">-</strong><span class="kpi-unit">건</span></div>
+            <div class="kpi-cell" data-kpi="unknown_rate"><span class="kpi-label">판정불가율</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+            <div class="kpi-cell" data-kpi="failure"><span class="kpi-label">작업 실패율</span><strong class="kpi-value">-</strong><span class="kpi-unit">%</span></div>
+            <div class="kpi-cell" data-kpi="gap"><span class="kpi-label">검사 공백</span><strong class="kpi-value">-</strong><span class="kpi-unit">분</span></div>
+            <div class="kpi-cell" data-kpi="avg_ai"><span class="kpi-label">평균 AI 응답</span><strong class="kpi-value">-</strong><span class="kpi-unit">ms</span></div>
+        </div>
+    </section>
+
+    <!-- SCR-05-E04 열린 경보 · 수동 해소 (판정불가는 한 줄로 재검수 화면에) · SCR-05-E05 오늘 해소된 경보 -->
+    <section id="alertPanel" class="panel">
+        <div class="panel-head">
+            <h3>열린 경보 · 수동 해소</h3>
+            <span id="openAlertSummary" class="muted panel-hint">불러오는 중…</span>
+        </div>
+        <a id="unknownLine" class="unknown-line" href="/inspection/reviews/" hidden></a>
+        <div id="alertCards" class="alert-cards"></div>
+        <p id="alertEmpty" class="muted alert-empty" hidden>수동 해소할 경보 없음</p>
+
+        <h4>오늘 해소된 경보</h4>
+        <div class="table-wrap scroll-box">
+            <table id="resolvedTable" class="data-table">
+                <thead>
+                    <tr>
+                        <th>발생</th>
+                        <th>종류</th>
+                        <th>해소</th>
+                        <th>해소 방식</th>
+                    </tr>
+                </thead>
+                <tbody id="resolvedTableBody">
+                    <tr><td colspan="4" class="table-empty">불러오는 중…</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p class="muted table-note">판정불가(UNKNOWN) 경보는 수동 해소 없이 재검수로만 닫힙니다. 검사 공백 · 감시 카메라 점검 · 끊김 경보는 관리자만 수동 해소하고 사유가 필수입니다.</p>
+    </section>
+
+    <!-- SCR-05-E06 재검수 · 정정 확인 (오늘, 줄을 누르면 검사 이력 상세) -->
+    <section id="reviewPanel" class="panel">
+        <div class="panel-head">
+            <h3>재검수 · 정정 확인</h3>
+            <span class="muted panel-hint">행을 누르면 검사 이력 상세 (정정)</span>
+        </div>
+        <div class="table-wrap scroll-box">
+            <table id="reviewTable" class="data-table history-table">
+                <thead>
+                    <tr>
+                        <th>결과</th>
+                        <th>AI 판정</th>
+                        <th>재검수</th>
+                        <th>최종</th>
+                    </tr>
+                </thead>
+                <tbody id="reviewTableBody">
+                    <tr><td colspan="4" class="table-empty">불러오는 중…</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <h4>정정 이력</h4>
+        <ul id="correctionList" class="correction-list scroll-box">
+            <li class="muted">불러오는 중…</li>
+        </ul>
+    </section>
+
+    <!-- SCR-05-E07 실패 현황 (오늘 회차, 판정이 아니라 작업 실패. 줄을 누르면 시도별 기록) -->
+    <section id="failurePanel" class="panel">
+        <div class="panel-head">
+            <h3>실패 현황</h3>
+            <span id="failureSummary" class="muted panel-hint">불러오는 중…</span>
+        </div>
+        <div class="failure-body">
+            <div class="failure-list">
+                <div class="table-wrap scroll-box">
+                    <table id="failureTable" class="data-table history-table">
+                        <thead>
+                            <tr>
+                                <th>요청 (회차)</th>
+                                <th>오류</th>
+                                <th>재시도</th>
+                            </tr>
+                        </thead>
+                        <tbody id="failureTableBody">
+                            <tr><td colspan="3" class="table-empty">불러오는 중…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <a id="failureMore" class="more-link" href="/inspection/history/" hidden>오늘 실패 전체 보기 →</a>
+            </div>
+            <div id="attemptBox" class="attempt-box">
+                <p id="attemptEmpty" class="muted">왼쪽에서 실패 요청을 고르세요</p>
+                <div id="attemptTableWrap" class="table-wrap" hidden>
+                    <table id="attemptTable" class="data-table">
+                        <thead>
+                            <tr>
+                                <th>시도</th>
+                                <th>요청</th>
+                                <th>확정</th>
+                                <th>걸린 시간</th>
+                                <th>응답</th>
+                            </tr>
+                        </thead>
+                        <tbody id="attemptTableBody"></tbody>
+                    </table>
+                </div>
+                <p id="attemptError" class="muted attempt-error" hidden></p>
+                <a id="attemptLink" class="more-link" href="/inspection/history/" hidden>이력에서 보기 →</a>
+            </div>
+        </div>
+    </section>
+
+    <!-- SCR-05-E08 일별 통계 (Data Mart): 마감 집계 단계에서 연결 -->
+    <section id="statsPanel" class="panel">
+        <div class="panel-head">
+            <h3>일별 통계 (Data Mart)</h3>
+        </div>
+        <p class="stat-placeholder muted">일별 통계는 마감 집계 단계에서 연결합니다.</p>
+    </section>
+
+    <!-- SCR-05-E09 마감 조건 (지금은 실시간 현황 값으로 확인만) · SCR-05-E10 종료 보고 · 마감 버튼 (늘 꺼짐) -->
+    <section id="closePanel" class="panel">
+        <div class="panel-head">
+            <h3>종료 보고 · 일일 마감</h3>
+            <span id="closeDate" class="muted panel-hint"></span>
+        </div>
+        <ul id="closeChecks" class="check-list close-checks">
+            <li class="muted">불러오는 중…</li>
+        </ul>
+        <p class="muted table-note">확인용 · 마감 판단은 집계 단계의 마감 조건 확인으로</p>
+        <p id="endReportNote" class="muted table-note">종료 보고는 마감 집계 단계에서 보여 줍니다</p>
+        <div class="close-actions">
+            <button type="button" id="closeButton" class="btn-primary" disabled title="일 마감은 집계 단계에서 연결합니다">마감</button>
+            <p class="muted">마감은 집계 단계에서 연결합니다</p>
+        </div>
+    </section>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>loadCurrentUser("ADMIN");</script>
+<!-- 판정 배지 (SCR-02 · SCR-03 · SCR-04와 공통) -->
+<script src="{% static 'js/judgment.js' %}"></script>
+<script src="{% static 'js/dashboard.js' %}"></script>
 {% endblock %}

@@ -1,0 +1,991 @@
+// SCR-05 관리자 대시보드 (/dashboard/)
+// API 4개(실시간 현황 · 오늘 재검수 · 오늘 정정 · 오늘 실패 요청)를 10초마다 함께 부르고, [새로고침]도 같은 함수 (결정 ②)
+// 고른 실패 줄만 상세(시도 기록)를 따로 부름. 쓰기 요청은 경보 수동 해소 하나
+// 마감 조건 확인 · 마감 · 일별 통계 API는 마감 집계 단계에서 연결 (결정 ⑪). 사용자 값과 API 값은 textContent로만 넣는다
+
+const REFRESH_SEC = 10; // SCR-02 실시간과 같은 간격
+const LOAD_FAILED = "불러오지 못했습니다 · 10초 뒤 다시 시도합니다";
+const ALERT_TYPE_TEXT = {
+    UNKNOWN: "UNKNOWN",
+    INSPECTION_GAP: "검사 공백",
+    MONITOR_CHECK: "감시 점검",
+    MONITOR_OFFLINE: "감시 끊김",
+};
+const AUTO_RESOLVE_TEXT = {
+    INSPECTION_GAP: "자동 (사진 재수신)",
+    MONITOR_OFFLINE: "자동 (영상 재수신)",
+    MONITOR_CHECK: "자동",
+};
+const CAMERA_ROLES = [
+    { role: "INSPECTION", name: "검사 카메라", lastSeen: "마지막 사진" },
+    { role: "MONITOR", name: "감시 카메라", lastSeen: "마지막 영상" },
+];
+const GAP_HINT = "사진이 다시 오면 자동 해소. 수동 해소하면 공백 끝 = 감시 카메라 마지막 움직임 (해소 시각보다 늦으면 해소 시각)";
+const RESOLVED_COLUMNS = 4;
+const REVIEW_COLUMNS = 4;
+const FAILURE_COLUMNS = 3;
+
+const pageMessage = document.getElementById("pageMessage");
+const refreshButton = document.getElementById("refreshButton");
+const lastLoaded = document.getElementById("lastLoaded");
+const modelBadge = document.getElementById("modelBadge");
+const cameraCards = document.getElementById("cameraCards");
+const kpiGrid = document.getElementById("kpiGrid");
+const kpiMessage = document.getElementById("kpiMessage");
+const unknownLine = document.getElementById("unknownLine");
+const alertCards = document.getElementById("alertCards");
+const alertEmpty = document.getElementById("alertEmpty");
+const resolvedTableBody = document.getElementById("resolvedTableBody");
+const reviewTableBody = document.getElementById("reviewTableBody");
+const correctionList = document.getElementById("correctionList");
+const failureTableBody = document.getElementById("failureTableBody");
+const failureMore = document.getElementById("failureMore");
+const attemptBox = document.getElementById("attemptBox");
+const attemptEmpty = document.getElementById("attemptEmpty");
+const attemptTableWrap = document.getElementById("attemptTableWrap");
+const attemptTableBody = document.getElementById("attemptTableBody");
+const attemptError = document.getElementById("attemptError");
+const attemptLink = document.getElementById("attemptLink");
+const closeChecks = document.getElementById("closeChecks");
+
+let today = kstParts(new Date()).date; // 오늘 (한국 시간), live kpi.date가 바뀌면(자정을 넘김) 다음 갱신부터 그 날짜
+let refreshTimer = null;
+let loadingAll = false; // 갱신 진행 중 (10초 차례는 건너뜀)
+let refreshAgain = false; // 갱신 · 해소 중에 다시 부르라는 요청이 있었음 → 끝난 뒤 한 번
+let resolvingCount = 0; // 수동 해소 요청 중인 카드 수 (그동안 갱신은 건너뜀)
+let lastSuccessAt = null; // API 1~4가 모두 성공한 마지막 시각
+const shown = { live: false, reviews: false, corrections: false, failures: false }; // 한 번이라도 그렸는지 (갱신 실패 때 앞 내용을 둘지)
+const resolvedIds = new Set(); // 이 창에서 해소한 경보 id (그 전에 출발한 갱신 응답이 카드를 다시 그리지 않게)
+let selectedJobId = null; // 고른 실패 줄 (검사 요청 id)
+let attemptSeq = 0; // 시도 기록 요청 번호 (늦게 온 응답은 버림)
+
+// ---------- 화면 진입 ----------
+
+async function initDashboardPage() {
+    const me = await loadCurrentUser("ADMIN"); // 작업자는 /inspection/ 으로 (설계서의 403은 API 응답)
+    if (!me) {
+        return;
+    }
+    startClock(); // 머리 줄 현재 시간 (timefmt.js)
+    setInterval(tickElapsed, 1000); // 카메라 「N초 전」 · 공백 「N분 N초째」 글자만 (API 호출 없음)
+    refreshButton.addEventListener("click", onRefresh);
+    alertCards.addEventListener("submit", onResolveSubmit);
+    reviewTableBody.addEventListener("click", onHistoryLinkClick);
+    reviewTableBody.addEventListener("keydown", onHistoryLinkKeydown);
+    correctionList.addEventListener("click", onHistoryLinkClick);
+    correctionList.addEventListener("keydown", onHistoryLinkKeydown);
+    failureTableBody.addEventListener("click", onFailureClick);
+    failureTableBody.addEventListener("keydown", onFailureKeydown);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    await refreshAll();
+    startAutoRefresh();
+}
+
+// ---------- 10초 갱신 · [새로고침] (결정 ②) ----------
+
+function startAutoRefresh() {
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(() => refreshAll(), REFRESH_SEC * 1000);
+}
+
+// 탭이 안 보이면 멈추고, 다시 보이면 바로 1번 + 타이머 다시 (SCR-02와 같음)
+function onVisibilityChange() {
+    if (document.hidden) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+        return;
+    }
+    refreshAll();
+    startAutoRefresh();
+}
+
+// [새로고침]: 위 메시지를 지우고 바로 갱신, 10초 타이머는 다시 셈
+function onRefresh() {
+    showMessage(pageMessage, "");
+    startAutoRefresh();
+    refreshAll({ again: true });
+}
+
+// API 1~4를 함께 부르고 받은 것만 그림. 진행 중이면 건너뜀 (again이면 끝난 뒤 한 번),
+// 수동 해소 요청 중이면 건너뛰고 해소가 끝난 뒤 한 번
+async function refreshAll({ again = false } = {}) {
+    if (resolvingCount > 0) {
+        refreshAgain = true;
+        return;
+    }
+    if (loadingAll) {
+        refreshAgain = refreshAgain || again;
+        return;
+    }
+    loadingAll = true;
+    setRefreshState("loading");
+    const day = today;
+    const [liveResult, reviewResult, correctionResult, failureResult] = await Promise.allSettled([
+        loadJson("/api/v1/inspection/live/"),
+        loadJson(`/api/v1/reviews/?date=${day}`),
+        loadJson(`/api/v1/corrections/?date=${day}`),
+        loadJson(`/api/v1/inspections/?decision=FAILED&from=${day}&to=${day}`),
+    ]);
+    let allOk = false;
+    try {
+        const failures = settledValue(failureResult);
+        const corrections = settledValue(correctionResult);
+        if (failures) {
+            renderFailures(failures, day);
+        } else if (!shown.failures) {
+            showFailureError();
+        }
+        if (corrections) {
+            renderCorrections(corrections);
+        } else if (!shown.corrections) {
+            showCorrectionError(correctionResult.reason);
+        }
+        const reviews = settledValue(reviewResult);
+        if (reviews) {
+            renderReviews(reviews);
+        } else if (!shown.reviews) {
+            renderTableMessage(reviewTableBody, REVIEW_COLUMNS, LOAD_FAILED);
+        }
+        const live = settledValue(liveResult);
+        if (live) {
+            renderLive(live, { failures, corrections });
+        } else if (!shown.live) {
+            showLiveError();
+        }
+        allOk = Boolean(live && reviews && corrections && failures);
+    } finally {
+        loadingAll = false; // 그리다 오류가 나도 다음 차례는 돎
+        if (allOk) {
+            lastSuccessAt = new Date();
+        }
+        setRefreshState(allOk ? "ok" : "fail");
+    }
+    if (refreshAgain && resolvingCount === 0) {
+        refreshAgain = false;
+        await refreshAll();
+    }
+}
+
+// GET → JSON. 실패면 { status, detail }을 던짐 (네트워크 오류는 status 0, 401은 apiFetch가 로그인 화면으로)
+async function loadJson(url) {
+    let response;
+    try {
+        response = await apiFetch(url);
+    } catch (error) {
+        throw { status: 0, detail: "" };
+    }
+    if (!response.ok) {
+        throw { status: response.status, detail: await readError(response) };
+    }
+    return response.json();
+}
+
+function settledValue(result) {
+    return result.status === "fulfilled" ? result.value : null;
+}
+
+// 머리 줄: 「마지막 갱신 HH:MM:SS」 = API 1~4가 모두 성공한 시각, 하나라도 실패면 「갱신 실패 · 마지막 갱신 HH:MM:SS」
+function setRefreshState(state) {
+    if (state === "loading") {
+        refreshButton.disabled = true;
+        refreshButton.textContent = "불러오는 중…";
+        return;
+    }
+    refreshButton.disabled = false;
+    refreshButton.textContent = "새로고침";
+    if (state === "ok") {
+        lastLoaded.textContent = `마지막 갱신 ${formatTime(lastSuccessAt)}`;
+        delete lastLoaded.dataset.state;
+        return;
+    }
+    lastLoaded.textContent = lastSuccessAt ? `갱신 실패 · 마지막 갱신 ${formatTime(lastSuccessAt)}` : "갱신 실패";
+    lastLoaded.dataset.state = "fail";
+}
+
+// ---------- 실시간 현황으로 그리는 칸 (E01 · 모델 · E02 · E03 · E04 · E05 · E09) ----------
+
+function renderLive(live, { failures, corrections }) {
+    const openAlerts = currentOpenAlerts(live);
+    renderTabs(openAlerts);
+    renderModelBadge(live);
+    renderCameras(live, openAlerts);
+    renderKpi(live.kpi, failures, corrections);
+    renderOpenAlerts(openAlerts);
+    renderResolved(live.resolved_alerts_today);
+    renderCloseChecks(live, openAlerts);
+    shown.live = true;
+    if (live.kpi.date !== today) {
+        // 자정을 넘김: 다음 갱신부터 새 날짜로 재검수 · 정정 · 실패 목록, 고른 실패 줄은 지움
+        today = live.kpi.date;
+        clearFailureSelection();
+    }
+}
+
+// 열린 경보 = live open_alerts에서 이 창이 방금 해소한 경보를 뺀 것
+// (해소 전에 출발한 갱신 응답에는 아직 열림으로 옴, 서버 목록에서 빠지면 기억도 지움)
+function currentOpenAlerts(live) {
+    const ids = new Set(live.open_alerts.map((alert) => alert.id));
+    resolvedIds.forEach((id) => {
+        if (!ids.has(id)) {
+            resolvedIds.delete(id);
+        }
+    });
+    return live.open_alerts.filter((alert) => !resolvedIds.has(alert.id));
+}
+
+// E01 「대시보드 N」: 열린 경보 수 (판정불가 포함), 0이면 숨김
+function renderTabs(openAlerts) {
+    const count = document.getElementById("openAlertCount");
+    count.textContent = String(openAlerts.length);
+    count.hidden = !openAlerts.length;
+}
+
+function renderModelBadge(live) {
+    modelBadge.hidden = false;
+    if (live.model_key) {
+        modelBadge.textContent = `사용 중 모델 ${live.model_key} · 규칙 ${live.rule_version}`;
+        delete modelBadge.dataset.state;
+    } else {
+        modelBadge.textContent = "사용 중 모델 없음";
+        modelBadge.dataset.state = "fail";
+    }
+}
+
+// live를 처음부터 못 받으면 그 칸들에 안내 (한 번 그린 뒤 실패면 앞 화면을 그대로 둠)
+function showLiveError() {
+    setText("cameraSummary", "");
+    cameraCards.replaceChildren(mutedText(LOAD_FAILED));
+    setText("sessionLine", "");
+    kpiGrid.hidden = true;
+    kpiMessage.hidden = false;
+    kpiMessage.textContent = LOAD_FAILED;
+    setText("openAlertSummary", "-");
+    unknownLine.hidden = true;
+    alertCards.replaceChildren(mutedText(LOAD_FAILED));
+    alertEmpty.hidden = true;
+    renderTableMessage(resolvedTableBody, RESOLVED_COLUMNS, LOAD_FAILED);
+    setText("closeDate", "");
+    closeChecks.replaceChildren(mutedItem(LOAD_FAILED));
+}
+
+// ---------- E02 카메라 상태 ----------
+
+function renderCameras(live, openAlerts) {
+    setText("cameraSummary", `사용 중 카메라 ${live.cameras.length}대`);
+    cameraCards.replaceChildren(
+        ...CAMERA_ROLES.map((info) => {
+            const camera = live.cameras.find((item) => item.device_role === info.role);
+            return camera ? cameraCard(camera, info, live, openAlerts) : missingCamera(info);
+        })
+    );
+    const session = live.session;
+    setText(
+        "sessionLine",
+        session
+            ? `세션 #${session.id} 가동 중 · 시작 ${formatKst(session.started_at)} ${session.started_by_name} · ${session.interval_sec}초 간격`
+            : "가동 중 세션 없음"
+    );
+}
+
+// 검사 카메라: 마지막 사진 · 열린 검사 공백이면 강조와 공백 시작
+// 감시 카메라: 마지막 영상 · 흐름 있음/없음(live line_flowing) · 흐름 시작 · 마지막 움직임 · 감시 점검 · 끊김 경보 배지
+function cameraCard(camera, info, live, openAlerts) {
+    const card = document.createElement("article");
+    card.className = "camera-card";
+    card.dataset.deviceRole = camera.device_role;
+    const head = document.createElement("h4");
+    head.append(`${info.name} ${camera.device_code}`);
+    const list = document.createElement("dl");
+    list.className = "info-list";
+    addInfo(list, info.lastSeen, timeWithAgo(camera.last_seen_at));
+    if (camera.device_role === "INSPECTION") {
+        const gap = openAlerts.find((alert) => alert.alert_type === "INSPECTION_GAP");
+        card.dataset.state = gap ? "gap" : "normal";
+        if (gap) {
+            head.append(stateBadge("INSPECTION_GAP", "검사 공백"));
+            addInfo(list, "공백 시작", sinceText(gap.gap_started_at));
+        }
+    } else {
+        card.dataset.state = "normal";
+        head.append(live.line_flowing ? stateBadge("flow", "흐름 있음") : stateBadge("noflow", "흐름 없음"));
+        openAlerts
+            .filter((alert) => alert.alert_type === "MONITOR_CHECK" || alert.alert_type === "MONITOR_OFFLINE")
+            .forEach((alert) => head.append(stateBadge(alert.alert_type, ALERT_TYPE_TEXT[alert.alert_type])));
+        addInfo(list, "흐름 시작", formatKst(camera.motion_started_at));
+        addInfo(list, "마지막 움직임", formatKst(camera.last_motion_at));
+    }
+    card.append(head, list);
+    return card;
+}
+
+// 그 역할의 사용 중 카메라가 없으면 카메라 관리로 가는 줄
+function missingCamera(info) {
+    const line = document.createElement("p");
+    line.className = "camera-missing";
+    line.dataset.deviceRole = info.role;
+    const link = document.createElement("a");
+    link.href = "/dashboard/devices/";
+    link.textContent = "카메라 관리에서 지정 →";
+    line.append(`사용 중인 ${info.name} 없음 · `, link);
+    return line;
+}
+
+function addInfo(list, label, value) {
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const detail = document.createElement("dd");
+    detail.append(value);
+    list.append(term, detail);
+}
+
+// "HH:MM:SS (N초 전)" : 뒤 글자는 1초마다 tickElapsed가 고침. 값이 없으면 "아직 없음"
+function timeWithAgo(value) {
+    const fragment = document.createDocumentFragment();
+    if (!value) {
+        fragment.append("아직 없음");
+        return fragment;
+    }
+    const ago = document.createElement("span");
+    ago.className = "muted";
+    ago.dataset.ago = value;
+    ago.textContent = formatAgo(value);
+    fragment.append(`${formatKst(value)} `, ago);
+    return fragment;
+}
+
+// "HH:MM:SS (N분 N초째)" : 뒤 글자는 1초마다 tickElapsed가 고침
+function sinceText(value) {
+    const fragment = document.createDocumentFragment();
+    const since = document.createElement("span");
+    since.dataset.since = value;
+    since.textContent = `(${elapsedText(value)}째)`;
+    fragment.append(`${formatKst(value)} `, since);
+    return fragment;
+}
+
+function elapsedText(value) {
+    const seconds = secondsSince(value);
+    if (seconds < 60) {
+        return `${seconds}초`;
+    }
+    if (seconds < 3600) {
+        return `${Math.floor(seconds / 60)}분 ${seconds % 60}초`;
+    }
+    return `${Math.floor(seconds / 3600)}시간 ${Math.floor((seconds % 3600) / 60)}분`;
+}
+
+function tickElapsed() {
+    document.querySelectorAll("[data-ago]").forEach((element) => {
+        element.textContent = formatAgo(element.dataset.ago);
+    });
+    document.querySelectorAll("[data-since]").forEach((element) => {
+        element.textContent = `(${elapsedText(element.dataset.since)}째)`;
+    });
+}
+
+function stateBadge(state, text) {
+    const badge = document.createElement("span");
+    badge.className = "state-badge";
+    badge.dataset.state = state;
+    badge.textContent = text;
+    return badge;
+}
+
+// ---------- E03 오늘 KPI · 두 기준 (결정 ⑤) ----------
+
+// failures · corrections는 이번 갱신에 받은 응답 (못 받았으면 null → 「건」만)
+function renderKpi(kpi, failures, corrections) {
+    kpiMessage.hidden = true;
+    kpiGrid.hidden = false;
+    setKpi("total", String(kpi.total), failures ? `건 · 요청 ${kpi.total + failures.count}` : "건");
+    setKpi("ai", `${kpi.ok} · ${kpi.ng} · ${kpi.unknown}`);
+    setKpi("final", `${kpi.final_ok} · ${kpi.final_ng}`);
+    setKpi(
+        "defect",
+        `${rateText(kpi.defect_rate)}/${rateText(kpi.final_defect_rate)}`, // 그림처럼 붙여 씀 (칸이 좁음)
+        kpi.gap_open ? "검사 공백 중" : "%",
+        kpi.gap_open
+    );
+    setKpi("review", String(kpi.review_waiting));
+    const latest = corrections && corrections.length ? corrections[0] : null; // 정정 목록은 최근 순
+    setKpi(
+        "correction",
+        String(kpi.correction_count),
+        latest ? `건 (${minuteText(latest.captured_at)} ${latest.before_decision}→${latest.after_decision})` : "건"
+    );
+    setKpi("unknown_rate", rateText(kpi.unknown_rate));
+    setKpi("failure", rateText(kpi.failure_rate), failures ? `% (FAILED ${failures.count})` : "%");
+    // 진행 중인 공백은 받은 시점 값 (10초마다 바뀜)
+    setKpi("gap", String(kpi.gap_minutes), kpi.gap_open ? "분 · 진행 중" : "분", kpi.gap_open);
+    setKpi("avg_ai", kpi.avg_ai_ms === null ? "N/A" : String(kpi.avg_ai_ms));
+}
+
+function setKpi(name, value, unit = null, warn = false) {
+    const cell = kpiGrid.querySelector(`.kpi-cell[data-kpi="${name}"]`);
+    cell.querySelector(".kpi-value").textContent = value;
+    const unitElement = cell.querySelector(".kpi-unit");
+    if (unit !== null) {
+        unitElement.textContent = unit;
+    }
+    if (warn) {
+        unitElement.dataset.state = "warn";
+    } else {
+        delete unitElement.dataset.state;
+    }
+}
+
+// 비율은 소수 첫째 자리 (SCR-02와 같음), null은 N/A
+function rateText(value) {
+    return value === null ? "N/A" : value.toFixed(1);
+}
+
+// 결과 시각 HH:MM (오늘이 아니면 MM-DD HH:MM)
+function minuteText(value) {
+    if (isToday(value)) {
+        return formatMinute(value);
+    }
+    const parts = kstParts(new Date(value));
+    return `${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+// ---------- E04 열린 경보 · 수동 해소 (결정 ⑥ ⑦) ----------
+
+// 판정불가는 한 줄, 나머지는 카드. 카드는 경보 id로 맞춰 남은 카드는 글자만 고침 (입력 · 커서 · 칸 아래 오류가 그대로)
+function renderOpenAlerts(openAlerts) {
+    const unknownCount = openAlerts.filter((alert) => alert.alert_type === "UNKNOWN").length;
+    const manual = openAlerts.filter((alert) => alert.alert_type !== "UNKNOWN");
+    setText(
+        "openAlertSummary",
+        unknownCount ? `열림 ${openAlerts.length} (판정불가 ${unknownCount} 포함)` : `열림 ${openAlerts.length}`
+    );
+    unknownLine.hidden = !unknownCount;
+    unknownLine.textContent = `판정불가 ${unknownCount}건 · 재검수 화면에서 입력 →`;
+
+    alertCards.querySelectorAll(":scope > :not(article)").forEach((element) => element.remove()); // 불러오는 중 · 오류 글
+    const ids = new Set(manual.map((alert) => alert.id));
+    let lostInput = false;
+    alertCards.querySelectorAll(":scope > article.alert-card").forEach((card) => {
+        if (!ids.has(Number(card.dataset.alertId))) {
+            lostInput = lostInput || Boolean(card.querySelector("textarea").value.trim());
+            card.remove();
+        }
+    });
+    manual.forEach((alert, index) => {
+        let card = alertCards.querySelector(`:scope > article[data-alert-id="${alert.id}"]`);
+        if (card) {
+            updateAlertCard(card, alert);
+        } else {
+            card = alertCard(alert);
+        }
+        const at = alertCards.children[index] || null;
+        if (at !== card) {
+            alertCards.insertBefore(card, at); // 새 카드만 끼움 (남은 카드는 순서가 그대로라 옮기지 않음)
+        }
+    });
+    alertEmpty.hidden = manual.length > 0;
+    if (lostInput) {
+        showMessage(pageMessage, "입력 중이던 경보가 해소되어 사라졌습니다 · 오늘 해소 표에서 확인하세요", "info");
+    }
+}
+
+function alertCard(alert) {
+    const card = document.createElement("article");
+    card.className = "alert-card";
+    card.dataset.alertId = alert.id;
+    card.dataset.alertType = alert.alert_type;
+    card.dataset.status = "OPEN";
+
+    const head = document.createElement("div");
+    head.className = "alert-head";
+    const device = document.createElement("span");
+    device.className = "alert-device";
+    const time = document.createElement("time");
+    head.append(stateBadge(alert.alert_type, ALERT_TYPE_TEXT[alert.alert_type]), device, time);
+    const message = document.createElement("p");
+    message.className = "alert-message";
+    card.append(head, message);
+    if (alert.alert_type === "INSPECTION_GAP") {
+        const gap = document.createElement("p");
+        gap.className = "alert-gap";
+        card.append(gap);
+    }
+    card.append(resolveForm(alert));
+    updateAlertCard(card, alert);
+    return card;
+}
+
+// 남아 있는 카드는 글자만 고침 (form은 건드리지 않음)
+function updateAlertCard(card, alert) {
+    card.querySelector(".alert-device").textContent = alert.device_code || "-";
+    card.querySelector(".alert-head time").textContent = formatKst(alert.created_at);
+    card.querySelector(".alert-message").textContent = alert.message;
+    const gap = card.querySelector(".alert-gap");
+    if (gap && gap.dataset.start !== alert.gap_started_at) {
+        gap.dataset.start = alert.gap_started_at;
+        gap.replaceChildren("공백 시작 ", sinceText(alert.gap_started_at));
+    }
+}
+
+function resolveForm(alert) {
+    const form = document.createElement("form");
+    form.className = "resolve-form";
+    form.noValidate = true;
+    const textareaId = `resolveNote${alert.id}`;
+    const label = document.createElement("label");
+    label.htmlFor = textareaId;
+    label.textContent = "해소 사유 (필수)";
+    const textarea = document.createElement("textarea");
+    textarea.id = textareaId;
+    textarea.name = "resolve_note";
+    textarea.rows = 2;
+    textarea.maxLength = 255; // DB 칸 길이 (alert.resolve_note)
+    textarea.placeholder = "예: 커넥터 재체결 후 확인, 공백 구간 배추 육안 확인";
+    const fieldError = document.createElement("p");
+    fieldError.className = "field-error";
+    fieldError.dataset.errorFor = "resolve_note";
+    const formError = document.createElement("p");
+    formError.className = "form-error";
+    formError.setAttribute("role", "alert");
+    const actions = document.createElement("div");
+    actions.className = "resolve-actions";
+    const button = document.createElement("button");
+    button.type = "submit";
+    button.className = "btn-primary btn-small";
+    button.textContent = "수동 해소";
+    actions.append(button);
+    if (alert.alert_type === "INSPECTION_GAP") {
+        const hint = document.createElement("p");
+        hint.className = "muted";
+        hint.textContent = GAP_HINT; // BR-21
+        actions.append(hint);
+    }
+    form.append(label, textarea, fieldError, formError, actions);
+    return form;
+}
+
+// POST /api/v1/alerts/{id}/resolve/ (확인 창 없음, 사유 필수가 확인 역할)
+async function onResolveSubmit(event) {
+    const form = event.target.closest("form.resolve-form");
+    if (!form) {
+        return;
+    }
+    event.preventDefault();
+    const card = form.closest("article.alert-card");
+    const alertId = Number(card.dataset.alertId);
+    const alertName = `${ALERT_TYPE_TEXT[card.dataset.alertType]} ${card.querySelector(".alert-device").textContent}`;
+    const textarea = form.elements.resolve_note;
+    const button = form.querySelector("button[type='submit']");
+    const fieldError = form.querySelector('[data-error-for="resolve_note"]');
+    const formError = form.querySelector(".form-error");
+    if (button.disabled) {
+        return;
+    }
+    fieldError.textContent = "";
+    formError.textContent = "";
+    const note = textarea.value.trim();
+    if (!note) {
+        fieldError.textContent = "해소 사유를 입력하세요."; // 서버 문구와 같음, 요청 안 함
+        textarea.focus();
+        return;
+    }
+    resolvingCount += 1; // 그동안 자동 갱신은 건너뜀
+    button.disabled = true;
+    button.textContent = "해소 중…";
+    textarea.readOnly = true;
+    let response = null;
+    try {
+        response = await apiFetch(`/api/v1/alerts/${alertId}/resolve/`, {
+            method: "POST",
+            body: JSON.stringify({ resolve_note: note }),
+        });
+    } catch (error) {
+        response = null;
+    }
+    resolvingCount -= 1;
+    if (response && response.status === 401) {
+        return; // apiFetch가 로그인 화면으로 보내는 중
+    }
+    if (response && response.ok) {
+        // 다른 창에서 먼저 해소한 경보도 200 (오류 아님)
+        resolvedIds.add(alertId);
+        card.remove();
+        alertEmpty.hidden = Boolean(alertCards.querySelector(":scope > article"));
+        showMessage(pageMessage, `경보를 해소했습니다 (경보 #${alertId} · ${alertName})`, "info");
+        refreshAgain = false;
+        await refreshAll({ again: true }); // 오늘 해소 표 · KPI · 마감 조건에 들어감
+        return;
+    }
+    if (response && response.status === 404) {
+        resolvedIds.add(alertId); // 없는 경보: 카드를 치우고 다시 불러옴
+        card.remove();
+        alertEmpty.hidden = Boolean(alertCards.querySelector(":scope > article"));
+        showMessage(pageMessage, `이미 없는 경보입니다 (경보 #${alertId})`);
+        refreshAgain = false;
+        await refreshAll({ again: true });
+        return;
+    }
+    button.disabled = false;
+    button.textContent = "수동 해소";
+    textarea.readOnly = false;
+    if (!response) {
+        formError.textContent = "연결이 끊겨 해소하지 못했습니다 · 다시 눌러 주세요";
+    } else if (response.status === 400) {
+        await showResolveErrors(response, fieldError, formError);
+    } else {
+        formError.textContent = await readError(response); // 403 등: 서버 detail 그대로
+    }
+    if (refreshAgain && resolvingCount === 0) {
+        refreshAgain = false;
+        refreshAll(); // 해소 요청 중에 건너뛴 갱신을 한 번
+    }
+}
+
+// 400: resolve_note는 칸 아래, 그 밖(판정불가 경보 등)은 카드 안 오류 줄
+async function showResolveErrors(response, fieldError, formError) {
+    let data = {};
+    try {
+        data = await response.json();
+    } catch (error) {
+        formError.textContent = `해소하지 못했습니다. (오류 ${response.status})`;
+        return;
+    }
+    const others = [];
+    Object.entries(data).forEach(([field, messages]) => {
+        const text = [].concat(messages).join(" ");
+        if (field === "resolve_note") {
+            fieldError.textContent = text;
+        } else {
+            others.push(text);
+        }
+    });
+    formError.textContent = others.join(" ");
+}
+
+// ---------- E05 오늘 해소된 경보 (결정 ⑧) ----------
+
+function renderResolved(rows) {
+    if (!rows.length) {
+        renderTableMessage(resolvedTableBody, RESOLVED_COLUMNS, "오늘 해소한 경보 없음");
+        return;
+    }
+    resolvedTableBody.replaceChildren(
+        ...rows.map((alert) => {
+            const tr = document.createElement("tr");
+            addCell(tr, formatKst(alert.created_at));
+            addCell(tr).append(stateBadge(alert.alert_type, ALERT_TYPE_TEXT[alert.alert_type]));
+            addCell(tr, formatKst(alert.resolved_at));
+            addCell(tr, resolveText(alert)).className = "cell-wrap";
+            return tr;
+        })
+    );
+}
+
+// 해소 방식: 수동 · 이름 · "사유" / 재검수 (판정불가) / 자동 (SCR-02 · SCR-06과 같은 문구)
+function resolveText(alert) {
+    if (alert.resolved_by_name) {
+        const note = alert.resolve_note ? ` · "${alert.resolve_note}"` : "";
+        return `수동 · ${alert.resolved_by_name}${note}`;
+    }
+    if (alert.alert_type === "UNKNOWN") {
+        return "재검수";
+    }
+    return AUTO_RESOLVE_TEXT[alert.alert_type] || "자동";
+}
+
+// ---------- E06 재검수 · 정정 확인 (결정 ⑨) ----------
+
+function renderReviews(rows) {
+    shown.reviews = true;
+    if (!rows.length) {
+        renderTableMessage(reviewTableBody, REVIEW_COLUMNS, "오늘 재검수 없음");
+        return;
+    }
+    reviewTableBody.replaceChildren(
+        ...rows.map((row) => {
+            const tr = document.createElement("tr");
+            tr.dataset.jobId = row.job_id;
+            tr.tabIndex = 0;
+            tr.title = "검사 이력에서 보기";
+            addCell(tr, formatKst(row.captured_at));
+            addCell(tr).append(decisionBadge("UNKNOWN")); // 재검수는 판정불가 결과에만 있음
+            addCell(tr).append(decisionBadge(row.review_decision), ` ${row.reviewer_name}`);
+            const final = addCell(tr);
+            final.append(decisionBadge(row.final_decision));
+            if (row.final_source === "CORRECTION") {
+                const tag = document.createElement("span");
+                tag.className = "source-tag";
+                tag.dataset.source = "CORRECTION";
+                tag.textContent = "정정";
+                final.append(tag);
+            }
+            return tr;
+        })
+    );
+}
+
+// 정정 줄: 촬영 날짜·시각은 늘 MM-DD HH:MM:SS (어제 결과를 오늘 정정한 줄도 있음)
+function renderCorrections(rows) {
+    shown.corrections = true;
+    if (!rows.length) {
+        correctionList.replaceChildren(mutedItem("오늘 정정 없음"));
+        return;
+    }
+    correctionList.replaceChildren(
+        ...rows.map((row) => {
+            const item = document.createElement("li");
+            item.dataset.jobId = row.job_id;
+            item.tabIndex = 0;
+            item.title = "검사 이력에서 보기";
+            item.textContent =
+                `촬영 ${formatKst(row.captured_at)} 결과 ${row.before_decision} → ${row.after_decision}` +
+                ` · 정정 ${formatKst(row.corrected_at)} ${row.corrected_by_name} · 사유: ${row.correction_reason}`;
+            return item;
+        })
+    );
+}
+
+// 정정 목록 403(권한이 바뀐 경우)은 서버 문구, 그 밖은 「불러오지 못했습니다」
+function showCorrectionError(reason) {
+    const text = reason && reason.status === 403 && reason.detail ? reason.detail : LOAD_FAILED;
+    correctionList.replaceChildren(mutedItem(text));
+}
+
+// 재검수 줄 · 정정 줄 → 검사 이력 상세 (정정은 상세에서)
+function onHistoryLinkClick(event) {
+    const row = event.target.closest("[data-job-id]");
+    if (row) {
+        window.location.href = `/inspection/history/?id=${row.dataset.jobId}`;
+    }
+}
+
+function onHistoryLinkKeydown(event) {
+    if (event.key === "Enter") {
+        onHistoryLinkClick(event);
+    }
+}
+
+// ---------- E07 실패 현황 (결정 ⑩) ----------
+
+// 오늘 회차의 실패 요청 첫 쪽(50줄), 고른 줄은 같은 job id가 있으면 그대로 (시도 기록은 다시 부르지 않음)
+function renderFailures(data, day) {
+    shown.failures = true;
+    const rows = data.results;
+    const more = data.count > rows.length;
+    setText(
+        "failureSummary",
+        more ? `${data.count}건 중 최근 ${rows.length}건 · 판정이 아니라 작업 실패` : `FAILED ${data.count} · 판정이 아니라 작업 실패`
+    );
+    failureMore.hidden = !more;
+    failureMore.href = `/inspection/history/?from=${day}&to=${day}&decision=FAILED`;
+    if (!rows.length) {
+        renderTableMessage(failureTableBody, FAILURE_COLUMNS, "오늘 실패한 검사 요청 없음");
+        clearFailureSelection();
+        attemptBox.hidden = true;
+        return;
+    }
+    attemptBox.hidden = false;
+    failureTableBody.replaceChildren(
+        ...rows.map((row) => {
+            const tr = document.createElement("tr");
+            tr.dataset.jobId = row.id;
+            tr.tabIndex = 0;
+            tr.title = "시도별 기록 보기";
+            addCell(tr, formatKst(row.scheduled_at));
+            addCell(tr, row.error_message || "-").className = "cell-wrap";
+            addCell(tr, String(row.retry_count));
+            return tr;
+        })
+    );
+    if (selectedJobId !== null && !rows.some((row) => row.id === selectedJobId)) {
+        clearFailureSelection(); // 50줄 밖으로 밀림
+    }
+    markSelectedFailure();
+}
+
+function showFailureError() {
+    setText("failureSummary", "-");
+    renderTableMessage(failureTableBody, FAILURE_COLUMNS, LOAD_FAILED);
+    attemptBox.hidden = true;
+}
+
+function onFailureClick(event) {
+    const row = event.target.closest("tr[data-job-id]");
+    if (row) {
+        openFailure(Number(row.dataset.jobId));
+    }
+}
+
+function onFailureKeydown(event) {
+    if (event.key === "Enter") {
+        onFailureClick(event);
+    }
+}
+
+function markSelectedFailure() {
+    failureTableBody.querySelectorAll("tr[data-job-id]").forEach((row) => {
+        row.classList.toggle("is-selected", Number(row.dataset.jobId) === selectedJobId);
+    });
+}
+
+function clearFailureSelection() {
+    selectedJobId = null;
+    attemptSeq += 1; // 오는 중인 시도 기록 응답은 버림
+    markSelectedFailure();
+    showAttemptText("왼쪽에서 실패 요청을 고르세요");
+}
+
+function showAttemptText(text) {
+    attemptEmpty.hidden = false;
+    attemptEmpty.textContent = text;
+    attemptTableWrap.hidden = true;
+    attemptError.hidden = true;
+    attemptLink.hidden = true;
+}
+
+// GET /api/v1/inspections/{job id}/ 의 attempts (요청 번호가 다르면 늦게 온 응답이라 버림)
+async function openFailure(jobId) {
+    selectedJobId = jobId;
+    markSelectedFailure();
+    const seq = ++attemptSeq;
+    showAttemptText("불러오는 중…");
+    let data = null;
+    try {
+        data = await loadJson(`/api/v1/inspections/${jobId}/`);
+    } catch (error) {
+        data = null;
+    }
+    if (seq !== attemptSeq) {
+        return;
+    }
+    if (!data) {
+        showAttemptText("시도 기록을 불러오지 못했습니다"); // 줄 선택은 그대로, 다시 누르면 다시 부름
+        return;
+    }
+    renderAttempts(data);
+}
+
+// 시도 · 요청 · 확정 · 걸린 시간(확정 − 요청, 초 소수 첫째) · 응답(HTTP 코드, 없으면 「응답 없음」)
+function renderAttempts(data) {
+    if (data.attempts.length) {
+        attemptEmpty.hidden = true;
+        attemptTableWrap.hidden = false;
+        attemptTableBody.replaceChildren(
+            ...data.attempts.map((attempt) => {
+                const tr = document.createElement("tr");
+                addCell(tr, String(attempt.attempt_no));
+                addCell(tr, formatKst(attempt.requested_at));
+                addCell(tr, formatKst(attempt.received_at));
+                addCell(tr, durationText(attempt.requested_at, attempt.received_at));
+                addCell(tr, attempt.http_status === null ? "응답 없음" : String(attempt.http_status));
+                return tr;
+            })
+        );
+    } else {
+        showAttemptText("AI 서버 호출 기록 없음 (사진을 찾지 못했거나 요청이 멈춘 경우)");
+    }
+    attemptError.hidden = !data.error_message;
+    attemptError.textContent = `오류: ${data.error_message || ""}`;
+    attemptLink.hidden = false;
+    attemptLink.href = `/inspection/history/?id=${data.id}`;
+}
+
+function durationText(requestedAt, receivedAt) {
+    if (!requestedAt || !receivedAt) {
+        return "-";
+    }
+    return `${((new Date(receivedAt) - new Date(requestedAt)) / 1000).toFixed(1)}초`;
+}
+
+// ---------- E09 마감 조건 · E10 마감 버튼 (결정 ⑪) ----------
+
+// 지금은 live 값으로 확인만 (BR-25 세 조건). 마감 판단은 집계 단계의 마감 조건 확인 API로, [마감]은 늘 꺼짐
+function renderCloseChecks(live, openAlerts) {
+    setText("closeDate", `${live.kpi.date} 기준`);
+    const unknownCount = openAlerts.filter((alert) => alert.alert_type === "UNKNOWN").length;
+    const waiting = live.kpi.review_waiting;
+    const checks = [
+        {
+            key: "session",
+            name: "가동 중 세션 없음",
+            ok: !live.session,
+            value: live.session ? `세션 #${live.session.id} 가동 중` : "없음",
+        },
+        {
+            key: "alerts",
+            name: "열린 경보 0건",
+            ok: openAlerts.length === 0,
+            value: unknownCount
+                ? `${openAlerts.length}건 (판정불가 ${unknownCount} 포함)`
+                : `${openAlerts.length}건`,
+        },
+        { key: "reviews", name: "재검수 대기 0건", ok: waiting === 0, value: `${waiting}건` },
+    ];
+    closeChecks.replaceChildren(
+        ...checks.map((check) => {
+            const item = document.createElement("li");
+            item.dataset.check = check.key;
+            item.dataset.state = check.ok ? "ok" : "fail";
+            const mark = document.createElement("span");
+            mark.className = "check-mark";
+            mark.textContent = check.ok ? "✓" : "✗";
+            const name = document.createElement("span");
+            name.className = "check-text";
+            name.textContent = check.name;
+            const value = document.createElement("span");
+            value.className = "check-value";
+            value.textContent = check.value;
+            item.append(mark, name, value);
+            return item;
+        })
+    );
+}
+
+// ---------- 도우미 (history.js · reviews.js에서 복사, SCR-05 머지 뒤 공통 파일로 모음) ----------
+
+function addCell(row, text = "") {
+    const cell = document.createElement("td");
+    cell.textContent = text;
+    row.append(cell);
+    return cell;
+}
+
+function renderTableMessage(tbody, columns, text) {
+    const row = document.createElement("tr");
+    const cell = addCell(row, text);
+    cell.colSpan = columns;
+    cell.className = "table-empty";
+    tbody.replaceChildren(row);
+}
+
+function mutedText(text) {
+    const paragraph = document.createElement("p");
+    paragraph.className = "muted";
+    paragraph.textContent = text;
+    return paragraph;
+}
+
+function mutedItem(text) {
+    const item = document.createElement("li");
+    item.className = "muted";
+    item.textContent = text;
+    return item;
+}
+
+function setText(id, text) {
+    document.getElementById(id).textContent = text;
+}
+
+// 응답 본문의 detail 또는 칸별 목록을 글자로 (JSON이 아니면 "오류 {status}")
+async function readError(response) {
+    try {
+        const data = await response.json();
+        if (data.detail) {
+            return String(data.detail);
+        }
+        return Object.values(data).flat().join(" ") || `오류 ${response.status}`;
+    } catch (error) {
+        return `오류 ${response.status}`;
+    }
+}
+
+document.addEventListener("DOMContentLoaded", initDashboardPage);

@@ -1,10 +1,12 @@
 <header class="app-header">
     <a class="brand" href="/inspection/"><span class="brand-logo">K</span>김치 배추 이물 검사 시스템</a>
-    <nav class="app-nav">
-        <a href="/inspection/">검사 시스템</a>
-        <a href="/dashboard/" data-role="ADMIN" hidden>관리자 대시보드</a>
-        <a href="/dashboard/devices/" data-role="ADMIN" hidden>카메라 관리</a>
+    {# 메뉴 2개, 지금 영역에 aria-current (/dashboard/… = 관리자, 그 밖 = 검사 시스템). 관리자 안의 화면은 각 화면의 탭 (SCR-05-E01) #}
+    {% with area=request.path|slice:":11" %}
+    <nav class="app-nav" aria-label="메뉴">
+        <a href="/inspection/"{% if area != "/dashboard/" %} aria-current="page"{% endif %}>검사 시스템</a>
+        <a href="/dashboard/" data-role="ADMIN" hidden{% if area == "/dashboard/" %} aria-current="page"{% endif %}>관리자</a>
     </nav>
+    {% endwith %}
     <div class="app-user">
         <span id="userName"></span>
         <button type="button" id="logoutButton" class="btn-ghost">로그아웃</button>
