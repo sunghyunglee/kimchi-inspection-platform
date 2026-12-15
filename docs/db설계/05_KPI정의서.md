@@ -5,7 +5,7 @@
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
 | 버전 | 설계 기준선 v1.9 (ERD v1.0 · 화면 v1.6.2 · 파이프라인 v1.7) |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-10 |
+| 작성일 | 2026-12-15 |
 
 ## 1. KPI 목록
 
@@ -22,10 +22,10 @@
 | KPI-09 | 시간대별 판정 수 | 1시간 단위 AI 판정별 건수 (촬영 시각 기준) | 0 | 오늘 |
 | KPI-10 | 모델별 검사 수 | 모델 버전별 결과 건수 | 0 | 기간 |
 | KPI-11 | 이물 종류별 검출 수 | 이물 종류별 검출 박스 수, 그 종류가 나온 결과 수 | 0 | 오늘, 일별, 기간 |
-| KPI-12 | 재검수 건수 | 재검수 기록 건수 | 0 | 오늘, 일별 |
-| KPI-13 | 검사 공백 시간 | 검사 공백 경보의 (공백 끝 − 공백 시작) 합계, 분 단위 올림. 진행 중이면 현재 시각까지 | 0 | 오늘, 일별 |
+| KPI-12 | 재검수 건수 | 재검수 기록 건수. 날짜는 재검수 시각의 한국시간 날짜 (어제 결과를 오늘 재검수하면 오늘 건수) | 0 | 오늘, 일별 (일별 값 = 그날 재검수 목록 요청의 줄 수, Mart 컬럼 아님) |
+| KPI-13 | 검사 공백 시간 | 검사 공백 경보마다 (공백 끝 − 공백 시작)을 분 단위로 올린 뒤 합계. 진행 중이면 현재 시각까지. 한 공백이 경보 2개로 나뉘면(수동 해소 뒤 다시 열림) 경보마다 올림이라 합계가 최대 1분 더 잡힌다 | 0 | 오늘, 일별 |
 | KPI-14 | 불량률 (최종 기준) | 최종 NG ÷ (최종 OK + 최종 NG) × 100. 최종 판정 = 가장 최근 정정 → 재검수 → AI 판정 | N/A | 오늘, 일별 |
-| KPI-15 | 정정 건수 | 판정 정정 기록 건수 (같은 결과를 두 번 정정하면 2건) | 0 | 오늘, 일별 |
+| KPI-15 | 정정 건수 | 판정 정정 기록 건수 (같은 결과를 두 번 정정하면 2건). 날짜는 정정 시각의 한국시간 날짜 (어제 결과를 오늘 정정하면 오늘 건수) | 0 | 오늘, 일별 (일별 값 = 그날 정정 이력 요청의 줄 수, Mart 컬럼 아님) |
 | KPI-16 | 재검수 대기 | AI 판정 UNKNOWN이면서 재검수가 없는 결과 수 | 0 | 현재 |
 
 ## 2. KPI 필요 데이터
@@ -62,6 +62,7 @@
 | KPI-11 | TBL-14-C06 | `mart_defect_daily.detect_count` |
 | KPI-11 | TBL-14-C07 | `mart_defect_daily.event_count` |
 | KPI-12 | TBL-09-C01 | `manual_review.id` |
+| KPI-12 | TBL-09-C06 | `manual_review.reviewed_at` |
 | KPI-13 | TBL-11-C09 | `alert.gap_started_at` |
 | KPI-13 | TBL-11-C10 | `alert.gap_ended_at` |
 | KPI-13 | TBL-11-C05 | `alert.alert_type` |
@@ -73,6 +74,7 @@
 | KPI-14 | TBL-13-C08 | `mart_daily.final_ok_count` |
 | KPI-14 | TBL-13-C09 | `mart_daily.final_ng_count` |
 | KPI-15 | TBL-10-C01 | `decision_correction.id` |
+| KPI-15 | TBL-10-C07 | `decision_correction.corrected_at` |
 | KPI-16 | TBL-07-C07 | `inference_event.decision` |
 | KPI-16 | TBL-09-C02 | `manual_review.inference_event_id` |
 
@@ -101,7 +103,6 @@
 | KPI-08 | SCR-02-E10 | F-018 |
 | KPI-08 | SCR-05-E03 | F-018 |
 | KPI-09 | SCR-02-E10 | F-018 |
-| KPI-09 | SCR-05-E03 | F-018 |
 | KPI-10 | 미정 | F-020 |
 | KPI-11 | SCR-05-E08 | F-020 |
 | KPI-12 | SCR-05-E06 | F-018 |

@@ -3,23 +3,23 @@
 | 항목 | 내용 |
 |---|---|
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
-| 기준 | 구현 코드 main `f4b214d` · 설계 기준선 v1.9 |
+| 기준 | 구현 코드 main `b902256` · 설계 기준선 v1.9 |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-11 |
+| 작성일 | 2026-12-15 |
 
 ## 1. 실행 환경
 
 | 항목 | 내용 |
 |---|---|
-| 코드 | 저장소 main `f4b214d` 새로 클론 |
+| 코드 | 저장소 main `b902256` 새로 클론 |
 | 서버 | `python manage.py runserver 127.0.0.1:8078` |
 | DB | SQLite `db.sqlite3` (새로 `migrate`) |
 | 설정 | `.env.example` 복사, `SECRET_KEY`만 바꿈 |
-| 계정 | `admin1` 최고관리자 (role ADMIN, `createsuperuser`), `worker1` · `worker2` 작업자 (API-01 가입 → 승인). 4장 다시 실행: `admin2` 관리자 (role ADMIN, `is_superuser` FALSE) 추가 |
+| 계정 | `admin1` 최고관리자 (role ADMIN, `createsuperuser`), `worker1` · `worker2` 작업자 (API-01 가입 → 승인). 4장 · 화면 URL 실행: `admin2` 관리자 (role ADMIN, `is_superuser` FALSE) 추가 |
 | 브라우저 | Playwright Chromium, 화면 1280×800 |
-| 실행 시각 | 2026-12-11 17:39:42 (AUTH-V13 토큰 발급) ~ 17:39:50 (화면 검증 끝), 4장 다시 실행 18:39:20 ~ 18:39:23 (새 클론), 한국시간 |
+| 실행 시각 | 2026-12-15 11:00:30 (AUTH-V13 토큰 발급) ~ 11:00:38 (화면 검증 끝), 4장 · 화면 URL 10:59:51 ~ 11:00:21 (새 클론), 한국시간 |
 | 표의 값 | 비밀번호는 검증용 값, 토큰은 `eyJ…`로 줄임, `logged_in` = `last_login is not null` (TBL-01-C10) |
-| 결과 | API 검증 33건 · 화면 검증 17건, 기대와 다른 건 0건. 역할별 접근 64칸 |
+| 결과 | API 검증 33건 · 화면 검증 29건, 기대와 다른 건 0건. 역할별 접근 72칸 |
 
 ## 2. 검증 데이터 준비
 
@@ -51,7 +51,7 @@
 | `JTI_CLAIM` | `jti` |
 | `SIGNING_KEY_IS_SECRET_KEY` | `True` |
 
-### 4장 다시 실행 준비 (요청자 4가지)
+### 4장 · 화면 URL 실행 준비 (요청자 4가지)
 
 | 명령 | 결과 |
 |---|---|
@@ -62,8 +62,8 @@
 | POST /api/v1/accounts/signup/ (worker1) | 201 |
 | `python manage.py shell` | `worker1` `is_active` = TRUE (Django 관리자 화면 승인 대신) |
 | POST /api/v1/accounts/token/ (worker1 · admin2 · admin1) | 200 · 200 · 200 |
-| 역할별 API 접근 (토큰 없음 · 작업자 · 관리자 · 최고관리자 × API Endpoint 16개) | `{id}` = 999999, POST · PATCH 본문 `{}` |
-| 브라우저: `admin2` 토큰으로 /inspection/ · /dashboard/ | 화면 URL 접근 (관리자) |
+| 역할별 API 접근 (토큰 없음 · 작업자 · 관리자 · 최고관리자 × API Endpoint 18개) | `{id}` = 999999, POST · PATCH 본문 `{}` |
+| 브라우저: 요청자별 토큰으로 /inspection/ · /dashboard/ (관리자), /inspection/history/ · /inspection/reviews/ · /dashboard/devices/ (요청자 4가지) | 화면 URL 접근 |
 
 | 계정 | 성명 | 요청자 | `role` | `is_staff` | `is_superuser` | `is_active` |
 |---|---|---|---|---|---|---|
@@ -181,14 +181,16 @@ order by id
 | API-16 | GET | `/api/v1/devices/{id}/alerts/` | 401 | 403 | 404 | 404 |
 | API-17 | POST | `/api/v1/accounts/token/refresh/` | 400 | 400 | 400 | 400 |
 | API-18 | GET | `/api/v1/accounts/me/` | 401 | 200 | 200 | 200 |
+| API-19 | GET | `/api/v1/reviews/` | 401 | 200 | 200 | 200 |
+| API-20 | GET | `/api/v1/corrections/` | 401 | 403 | 200 | 200 |
 
 | 항목 | 내용 |
 |---|---|
-| 실행 | 2026-12-11 18:39:20 ~ 18:39:21 한국시간, 새 클론 (2장 4장 다시 실행 준비) |
+| 실행 | 2026-12-15 10:59:51 ~ 10:59:51 한국시간, 새 클론 (2장 4장 · 화면 URL 실행 준비) |
 | 요청자 | 토큰 없음, 작업자 `worker1`, 관리자 `admin2`, 최고관리자 `admin1` |
 | 요청 | `{id}` = 999999, POST · PATCH 본문 `{}` |
 | 판정 | 401 · 403은 권한 단계에서 막힘, 그 밖(200 · 201 · 400 · 404 · 409)은 권한 통과 |
-| 대조 | 03. 접근 권한 명세서 3장 기대와 64칸 모두 같음 (빌더 b03 자동 대조) |
+| 대조 | 03. 접근 권한 명세서 3장 기대와 72칸 모두 같음 (빌더 b03 자동 대조) |
 | 뒷정리 | 검사 시작 201로 만든 세션은 바로 종료 |
 
 ## 5. 화면 검증
@@ -212,6 +214,18 @@ order by id
 | AUTH-V48 | SCR-02 | 작업자 | access 만료 · refresh 잘못됨으로 /inspection/ | 재발급 실패 → 로그아웃 | GET /api/v1/accounts/me/ 401 → POST /api/v1/accounts/token/refresh/ 401 → /accounts/login/, 토큰 삭제 | - |
 | AUTH-V49 | SCR-02 | 관리자 | 관리자 토큰으로 /inspection/ | 열림, 관리자 메뉴 보임 | /inspection/, 상단 "관리자2 (관리자)", 관리자 메뉴 보임 | `SCR-02_admin_inspection.png` |
 | AUTH-V50 | SCR-05 | 관리자 | 관리자 토큰으로 /dashboard/ | 열림, 관리자 메뉴 보임 | /dashboard/, 상단 "관리자2 (관리자)", 관리자 메뉴 보임 | `SCR-05_admin_dashboard.png` |
+| AUTH-V51 | SCR-03-1 | 토큰 없음 | 토큰 없이 /inspection/history/ | /accounts/login/ 으로 이동 | /accounts/login/ | - |
+| AUTH-V52 | SCR-03-1 | 작업자 | 작업자 토큰으로 /inspection/history/ | 열림, 관리자 메뉴 숨김 | /inspection/history/, 상단 "작업자1 (작업자)", 관리자 메뉴 숨김 | `SCR-03_history_worker.png` |
+| AUTH-V53 | SCR-03-1 | 관리자 | 관리자 토큰으로 /inspection/history/ | 열림, 관리자 메뉴 보임 | /inspection/history/, 상단 "관리자2 (관리자)", 관리자 메뉴 보임 | `SCR-03_history_admin.png` |
+| AUTH-V54 | SCR-03-1 | 최고관리자 | 최고관리자 토큰으로 /inspection/history/ | 열림, 관리자 메뉴 보임 | /inspection/history/, 상단 "관리자1 (관리자)", 관리자 메뉴 보임 | `SCR-03_history_superadmin.png` |
+| AUTH-V55 | SCR-04 | 토큰 없음 | 토큰 없이 /inspection/reviews/ | /accounts/login/ 으로 이동 | /accounts/login/ | - |
+| AUTH-V56 | SCR-04 | 작업자 | 작업자 토큰으로 /inspection/reviews/ | 열림, 관리자 메뉴 숨김 | /inspection/reviews/, 상단 "작업자1 (작업자)", 관리자 메뉴 숨김 | `SCR-04_reviews_worker.png` |
+| AUTH-V57 | SCR-04 | 관리자 | 관리자 토큰으로 /inspection/reviews/ | 열림, 관리자 메뉴 보임 | /inspection/reviews/, 상단 "관리자2 (관리자)", 관리자 메뉴 보임 | `SCR-04_reviews_admin.png` |
+| AUTH-V58 | SCR-04 | 최고관리자 | 최고관리자 토큰으로 /inspection/reviews/ | 열림, 관리자 메뉴 보임 | /inspection/reviews/, 상단 "관리자1 (관리자)", 관리자 메뉴 보임 | `SCR-04_reviews_superadmin.png` |
+| AUTH-V59 | SCR-06 | 토큰 없음 | 토큰 없이 /dashboard/devices/ | /accounts/login/ 으로 이동 | /accounts/login/ | - |
+| AUTH-V60 | SCR-06 | 작업자 | 작업자 토큰으로 /dashboard/devices/ | /inspection/ 으로 이동 | /inspection/ | `SCR-06_devices_worker.png` |
+| AUTH-V61 | SCR-06 | 관리자 | 관리자 토큰으로 /dashboard/devices/ | 열림, 관리자 메뉴 보임 | /dashboard/devices/, 상단 "관리자2 (관리자)", 관리자 메뉴 보임 | `SCR-06_devices_admin.png` |
+| AUTH-V62 | SCR-06 | 최고관리자 | 최고관리자 토큰으로 /dashboard/devices/ | 열림, 관리자 메뉴 보임 | /dashboard/devices/, 상단 "관리자1 (관리자)", 관리자 메뉴 보임 | `SCR-06_devices_superadmin.png` |
 
 | 작업자 로그인 뒤 /inspection/ (AUTH-V43) | 최고관리자 로그인 뒤 /dashboard/ (AUTH-V46) |
 |---|---|
@@ -221,12 +235,24 @@ order by id
 |---|---|
 | ![AUTH-V49](./images/SCR-02_admin_inspection.png) | ![AUTH-V50](./images/SCR-05_admin_dashboard.png) |
 
+| 작업자 토큰으로 /inspection/history/ (AUTH-V52) | 관리자 토큰으로 /inspection/history/ (AUTH-V53) |
+|---|---|
+| ![AUTH-V52](./images/SCR-03_history_worker.png) | ![AUTH-V53](./images/SCR-03_history_admin.png) |
+
+| 작업자 토큰으로 /inspection/reviews/ (AUTH-V56) | 관리자 토큰으로 /inspection/reviews/ (AUTH-V57) |
+|---|---|
+| ![AUTH-V56](./images/SCR-04_reviews_worker.png) | ![AUTH-V57](./images/SCR-04_reviews_admin.png) |
+
+| 작업자 토큰으로 /dashboard/devices/ (AUTH-V60) | 관리자 토큰으로 /dashboard/devices/ (AUTH-V61) |
+|---|---|
+| ![AUTH-V60](./images/SCR-06_devices_worker.png) | ![AUTH-V61](./images/SCR-06_devices_admin.png) |
+
 ## 6. 테스트
 
 | 항목 | 내용 |
 |---|---|
 | 명령 | `python manage.py test` (api개발 04와 같은 커밋 · 같은 실행 결과) |
-| 결과 | Ran 214 tests, OK |
+| 결과 | Ran 257 tests, OK |
 
 | 구분 | 테스트 | 결과 |
 |---|---|---|
@@ -254,8 +280,12 @@ order by id
 | accounts | `AuthPageTest.test_login_page` | ok |
 | accounts | `AuthPageTest.test_signup_page` | ok |
 | 권한 (다른 앱) | `PageShellTest.test_inspection_page` | ok |
+| 권한 (다른 앱) | `PageShellTest.test_history_page` | ok |
+| 권한 (다른 앱) | `PageShellTest.test_review_page` | ok |
 | 권한 (다른 앱) | `PageShellTest.test_dashboard_page` | ok |
+| 권한 (다른 앱) | `DevicePageTest.test_device_page` | ok |
 | 권한 (다른 앱) | `DeviceAPITest.test_without_token_rejected` | ok |
 | 권한 (다른 앱) | `DeviceAPITest.test_worker_forbidden` | ok |
 | 권한 (다른 앱) | `CorrectionAPITest.test_admin_only` | ok |
+| 권한 (다른 앱) | `CorrectionListAPITest.test_admin_only` | ok |
 | 권한 (다른 앱) | `AlertResolveAPITest.test_worker_forbidden_and_anonymous_unauthorized` | ok |

@@ -3,24 +3,24 @@
 | 항목 | 내용 |
 |---|---|
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
-| 기준 | 구현 코드 main `f4b214d` · 설계 기준선 v1.9 |
+| 기준 | 구현 코드 main `b902256` · 설계 기준선 v1.9 |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-11 |
+| 작성일 | 2026-12-15 |
 
 ## 1. 실행 환경
 
 | 항목 | 내용 |
 |---|---|
-| 코드 | 저장소 main `f4b214d` 새로 클론 |
+| 코드 | 저장소 main `b902256` 새로 클론 |
 | 서버 | `python manage.py runserver 127.0.0.1:8077` |
 | DB | SQLite `db.sqlite3` (새로 `migrate`) |
 | AI 서버 | 검증용 응답 서버 `127.0.0.1:8079`: FastAPI `POST /predict/image` 응답 약속 모양으로 OK · 흐림 · 이물 · HTTP 500 응답 |
-| 설정 | `.env.example` 복사, `AI_USE_MOCK=False`, `AI_SERVER_URL=http://127.0.0.1:8079` |
+| 설정 | `.env.example` 복사, `AI_USE_MOCK=False`, `AI_SERVER_URL=http://127.0.0.1:8079` (`AI_MOCK_SCHEDULE`은 Mock을 쓰지 않아 비움) |
 | 계정 | `admin1` 최고관리자 (role ADMIN, `createsuperuser`), `worker1` 작업자 (API-01 가입 → 승인) |
 | 요청자 칸 | 최고관리자 = `admin1`, 작업자 = `worker1`, 토큰 없음 = `Authorization` 헤더 없음 |
-| 실행 시각 | 2026-12-11 17:29:13 ~ 17:34:35 (한국시간) |
+| 실행 시각 | 2026-12-15 10:59:50 ~ 11:05:12 (한국시간) |
 | 표의 시각 | DB는 UTC로 저장. 이 문서의 표는 한국시간 `HH:MM:SS` |
-| 결과 | 검증 58건, 기대 상태 코드와 다른 건 0건 |
+| 결과 | 검증 67건, 기대 상태 코드와 다른 건 0건 |
 
 ## 2. 검증 데이터 준비
 
@@ -32,21 +32,21 @@
 | `python manage.py createsuperuser --noinput` | Superuser created successfully. |
 | `python manage.py shell -c "…"` | `worker1` `is_active` = TRUE (Django 관리자 화면 승인 대신) |
 | 로그인 `POST /api/v1/accounts/token/` (admin1, worker1) | access 토큰 2개 |
-| `python manage.py shell -c "…"` | `update_monitor_motion(MON-01, 지금, True)`: 감시 카메라 움직임 17:29:13 |
-| `python manage.py run_inspection_once (AI 응답: OK)` | 요청 1 생성: 회차 17:29, 사진 frames/2026/12/11/172914.jpg / 판정 OK: 검출 0개 |
-| `python manage.py run_inspection_once (AI 응답: 흐림)` | 요청 2 생성: 회차 17:30, 사진 frames/2026/12/11/173002.jpg / 판정 UNKNOWN: 검출 0개, 근거 frame_quality:blur |
-| `python manage.py run_inspection_once (AI 응답: 이물)` | 요청 3 생성: 회차 17:31, 사진 frames/2026/12/11/173102.jpg / 판정 NG: 검출 1개, 근거 foreign_object:plastic_stone_metal:0.91 |
-| `python manage.py run_inspection_once (AI 응답: HTTP 500)` | 요청 4 생성: 회차 17:32, 사진 frames/2026/12/11/173202.jpg / 검사 실패: FastAPI HTTP 500 x4 |
-| `python manage.py run_inspection_once (AI 응답: OK)` | 요청 5 생성: 회차 17:34, 사진 frames/2026/12/11/173433.jpg / 판정 OK: 검출 0개 |
+| `python manage.py shell -c "…"` | `update_monitor_motion(MON-01, 지금, True)`: 감시 카메라 움직임 10:59:51 |
+| `python manage.py run_inspection_once (AI 응답: OK)` | 요청 1 생성: 회차 10:59, 사진 frames/2026/12/15/105951.jpg / 판정 OK: 검출 0개 |
+| `python manage.py run_inspection_once (AI 응답: 흐림)` | 요청 2 생성: 회차 11:00, 사진 frames/2026/12/15/110002.jpg / 판정 UNKNOWN: 검출 0개, 근거 frame_quality:blur |
+| `python manage.py run_inspection_once (AI 응답: 이물)` | 요청 3 생성: 회차 11:01, 사진 frames/2026/12/15/110102.jpg / 판정 NG: 검출 1개, 근거 foreign_object:plastic_stone_metal:0.91 |
+| `python manage.py run_inspection_once (AI 응답: HTTP 500)` | 요청 4 생성: 회차 11:02, 사진 frames/2026/12/15/110202.jpg / 검사 실패: FastAPI HTTP 500 x4 |
+| `python manage.py run_inspection_once (AI 응답: OK)` | 요청 5 생성: 회차 11:05, 사진 frames/2026/12/15/110511.jpg / 판정 OK: 검출 0개 |
 | `python manage.py check_alerts_once` | 경보 2 생성: 감시 카메라 점검 (MON-01) |
 
 | 요청 id | 회차시각 | 상태 | AI 판정 | 검출 수 | 판정 근거 | 원천 시도 HTTP |
 |---|---|---|---|---|---|---|
-| 1 | 17:29:00 | SUCCESS | OK | 0 | - | 200 |
-| 2 | 17:30:00 | SUCCESS | UNKNOWN | 0 | frame_quality:blur | 200 |
-| 3 | 17:31:00 | SUCCESS | NG | 1 | foreign_object:plastic_stone_metal:0.91 | 200 |
-| 4 | 17:32:00 | FAILED | - | - | FastAPI HTTP 500 x4 | 500 · 500 · 500 · 500 |
-| 5 | 17:34:00 | SUCCESS | OK | 0 | - | 200 |
+| 1 | 10:59:00 | SUCCESS | OK | 0 | - | 200 |
+| 2 | 11:00:00 | SUCCESS | UNKNOWN | 0 | frame_quality:blur | 200 |
+| 3 | 11:01:00 | SUCCESS | NG | 1 | foreign_object:plastic_stone_metal:0.91 | 200 |
+| 4 | 11:02:00 | FAILED | - | - | FastAPI HTTP 500 x4 | 500 · 500 · 500 · 500 |
+| 5 | 11:05:00 | SUCCESS | OK | 0 | - | 200 |
 
 ## 3. API 검증
 
@@ -73,8 +73,8 @@ select id, status, interval_sec, started_by_id, started_at, ended_by_id, ended_a
 
 | 검증 ID | 응답 (요지) | DB 확인 |
 |---|---|---|
-| API-03-V01 | `{"id": 1, "status": "RUNNING", "started_by_name": "작업자1", "started_at": "17:29:13"}` | 1 · RUNNING · 60 · 2 · 17:29:13 · NULL · NULL · '' |
-| API-03-V02 | `{"detail": "이미 가동 중인 검사가 있습니다.", "session": {…}}` | 1 · RUNNING · 60 · 2 · 17:29:13 · NULL · NULL · '' |
+| API-03-V01 | `{"id": 1, "status": "RUNNING", "started_by_name": "작업자1", "started_at": "10:59:51"}` | 1 · RUNNING · 60 · 2 · 10:59:51 · NULL · NULL · '' |
+| API-03-V02 | `{"detail": "이미 가동 중인 검사가 있습니다.", "session": {…}}` | 1 · RUNNING · 60 · 2 · 10:59:51 · NULL · NULL · '' |
 | API-03-V03 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | - |
 
 ### API-04 `POST /api/v1/sessions/stop/`
@@ -100,8 +100,8 @@ select id, status, interval_sec, started_by_id, started_at, ended_by_id, ended_a
 
 | 검증 ID | 응답 (요지) | DB 확인 |
 |---|---|---|
-| API-04-V01 | `{"id": 1, "status": "STOPPED", "ended_by_name": "작업자1", "ended_at": "17:34:35", "end_note": "17시대 검사 실패 1건, 육안 확인 정상"}` | 1 · STOPPED · 60 · 2 · 17:29:13 · 2 · 17:34:35 · 17시대 검사 실패 1건, 육안 확인 정상 |
-| API-04-V02 | `{"detail": "가동 중인 검사가 없습니다."}` | 1 · STOPPED · 60 · 2 · 17:29:13 · 2 · 17:34:35 · 17시대 검사 실패 1건, 육안 확인 정상 |
+| API-04-V01 | `{"id": 1, "status": "STOPPED", "ended_by_name": "작업자1", "ended_at": "11:05:12", "end_note": "17시대 검사 실패 1건, 육안 확인 정상"}` | 1 · STOPPED · 60 · 2 · 10:59:51 · 2 · 11:05:12 · 17시대 검사 실패 1건, 육안 확인 정상 |
+| API-04-V02 | `{"detail": "가동 중인 검사가 없습니다."}` | 1 · STOPPED · 60 · 2 · 10:59:51 · 2 · 11:05:12 · 17시대 검사 실패 1건, 육안 확인 정상 |
 | API-04-V03 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | - |
 
 ### API-05 `GET /api/v1/inspection/live/`
@@ -125,7 +125,7 @@ select id, status, interval_sec, started_by_id, started_at, ended_by_id, ended_a
 
 | 검증 ID | 응답 (요지) | DB 확인 |
 |---|---|---|
-| API-05-V01 | `session.status` RUNNING, `cameras` 2, `line_flowing` false, `model_key` null, `recent` 4, `open_alerts` 1, `kpi` total 3 · ok 1 · ng 1 · unknown 1 · defect_rate 50.0 · failure_rate 25.0 · review_waiting 1 | - |
+| API-05-V01 | `session.status` RUNNING, `cameras` 2, `line_flowing` false, `model_key` null, `recent` 4, `open_alerts` 1, `resolved_alerts_today` 0, `kpi` total 3 · ok 1 · ng 1 · unknown 1 · defect_rate 50.0 · failure_rate 25.0 · review_waiting 1 · final_ok 1 · final_ng 1 · final_defect_rate 50.0 · gap_minutes 0 · correction_count 0 | - |
 | API-05-V02 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | - |
 
 ### API-06 `GET /api/v1/inspections/`
@@ -142,7 +142,7 @@ select id, status, interval_sec, started_by_id, started_at, ended_by_id, ended_a
 | API-06-V01 | 검사 이력 목록 | 작업자 | `GET /api/v1/inspections/` | 200 | 200 |
 | API-06-V02 | 검사 실패 줄만 (decision=FAILED) | 작업자 | `GET /api/v1/inspections/?decision=FAILED` | 200 | 200 |
 | API-06-V03 | 재검수 대기 (decision=UNKNOWN&final=UNKNOWN) | 작업자 | `GET /api/v1/inspections/?decision=UNKNOWN&final=UNKNOWN` | 200 | 200 |
-| API-06-V04 | 시작일이 종료일보다 늦음 | 작업자 | `GET /api/v1/inspections/?from=2026-12-12&to=2026-12-11` | 400 | 400 |
+| API-06-V04 | 시작일이 종료일보다 늦음 | 작업자 | `GET /api/v1/inspections/?from=2026-12-16&to=2026-12-15` | 400 | 400 |
 | API-06-V05 | 없는 판정 값 | 작업자 | `GET /api/v1/inspections/?decision=BAD` | 400 | 400 |
 | API-06-V06 | 없는 페이지 | 작업자 | `GET /api/v1/inspections/?page=2` | 404 | 404 |
 | API-06-V09 | 토큰 없음 | 토큰 없음 | `GET /api/v1/inspections/` | 401 | 401 |
@@ -171,12 +171,14 @@ select id, status, interval_sec, started_by_id, started_at, ended_by_id, ended_a
 | API-06-V07 | 상세 (NG 결과) | 작업자 | `GET /api/v1/inspections/3/` | 200 | 200 |
 | API-06-V08 | 없는 검사 요청 | 작업자 | `GET /api/v1/inspections/99999/` | 404 | 404 |
 | API-06-V10 | 정정 뒤 상세 (최종 판정) | 작업자 | `GET /api/v1/inspections/1/` | 200 | 200 |
+| API-06-V11 | 상세 (검사 실패, AI 호출 시도) | 작업자 | `GET /api/v1/inspections/4/` | 200 | 200 |
 
 | 검증 ID | 응답 (요지) | DB 확인 |
 |---|---|---|
-| API-06-V07 | `id` 3, `status` SUCCESS, `decision` NG, `final_decision` NG, `detect_count` 1, `detections` 1 (plastic_stone_metal 0.91), `review` null, `corrections` 0 | - |
+| API-06-V07 | `id` 3, `status` SUCCESS, `decision` NG, `final_decision` NG, `final_source` "AI", `detect_count` 1, `detections` 1 (plastic_stone_metal 0.91), `review` null, `corrections` 0, `retry_count` 0, `attempts` 1 (HTTP 200) | - |
 | API-06-V08 | `{"detail": "No InspectionJob matches the given query."}` | - |
-| API-06-V10 | `id` 1, `status` SUCCESS, `decision` OK, `final_decision` NG, `detect_count` 0, `detections` 0, `review` null, `corrections` 1 (OK → NG) | - |
+| API-06-V10 | `id` 1, `status` SUCCESS, `decision` OK, `final_decision` NG, `final_source` "CORRECTION", `detect_count` 0, `detections` 0, `review` null, `corrections` 1 (OK → NG), `retry_count` 0, `attempts` 1 (HTTP 200) | - |
+| API-06-V11 | `id` 4, `status` FAILED, `decision` None, `final_decision` None, `final_source` null, `detect_count` None, `detections` 0, `review` null, `corrections` 0, `retry_count` 3, `attempts` 4 (HTTP 500 · 500 · 500 · 500) | - |
 
 ### API-07 `POST /api/v1/reviews/`
 
@@ -392,12 +394,52 @@ select id, device_code, device_name, device_role, is_active
 | API-16-V03 | `{"detail": "No Device matches the given query."}` | - |
 | API-16-V04 | `{"detail": "관리자만 사용할 수 있습니다."}` | - |
 
+### API-19 `GET /api/v1/reviews/`
+
+| 구분 | ID | 이름 |
+|---|---|---|
+| 기능 | F-014 | 육안 재검수 기록 |
+
+| 검증 ID | 확인 내용 | 요청자 | 요청 | 기대 | 결과 |
+|---|---|---|---|---|---|
+| API-19-V01 | 오늘 재검수 목록 (작업자) | 작업자 | `GET /api/v1/reviews/` | 200 | 200 |
+| API-19-V02 | 날짜 지정 (어제, 재검수 없음) | 작업자 | `GET /api/v1/reviews/?date=2026-12-14` | 200 | 200 |
+| API-19-V03 | 날짜 형식 오류 | 작업자 | `GET /api/v1/reviews/?date=2026-13-40` | 400 | 400 |
+| API-19-V04 | 토큰 없음 | 토큰 없음 | `GET /api/v1/reviews/` | 401 | 401 |
+
+| 검증 ID | 응답 (요지) | DB 확인 |
+|---|---|---|
+| API-19-V01 | 1건: `{"job_id": 2, "review_decision": "OK", "reviewer_name": "작업자1", "final_decision": "OK", "final_source": "REVIEW"}` | - |
+| API-19-V02 | 0건 | - |
+| API-19-V03 | `{"date": ["Date의 포멧이 잘못되었습니다. 이 형식들 중 한가지를 사용하세요: YYYY-MM-DD."]}` | - |
+| API-19-V04 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | - |
+
+### API-20 `GET /api/v1/corrections/`
+
+| 구분 | ID | 이름 |
+|---|---|---|
+| 기능 | F-023 | 판정 정정 |
+
+| 검증 ID | 확인 내용 | 요청자 | 요청 | 기대 | 결과 |
+|---|---|---|---|---|---|
+| API-20-V01 | 오늘 정정 이력 (최고관리자) | 최고관리자 | `GET /api/v1/corrections/` | 200 | 200 |
+| API-20-V02 | 날짜 형식 오류 | 최고관리자 | `GET /api/v1/corrections/?date=2026-13-40` | 400 | 400 |
+| API-20-V03 | 작업자 요청 | 작업자 | `GET /api/v1/corrections/` | 403 | 403 |
+| API-20-V04 | 토큰 없음 | 토큰 없음 | `GET /api/v1/corrections/` | 401 | 401 |
+
+| 검증 ID | 응답 (요지) | DB 확인 |
+|---|---|---|
+| API-20-V01 | 1건: `{"job_id": 1, "before_decision": "OK", "after_decision": "NG", "corrected_by_name": "관리자1"}` | - |
+| API-20-V02 | `{"date": ["Date의 포멧이 잘못되었습니다. 이 형식들 중 한가지를 사용하세요: YYYY-MM-DD."]}` | - |
+| API-20-V03 | `{"detail": "관리자만 사용할 수 있습니다."}` | - |
+| API-20-V04 | `{"detail": "자격 인증 데이터가 제공되지 않았습니다."}` | - |
+
 ## 4. 테스트
 
 | 항목 | 내용 |
 |---|---|
 | 명령 | `python manage.py test` (같은 클론) |
-| 결과 | Ran 214 tests, OK |
+| 결과 | Ran 257 tests, OK |
 
 | API ID | 테스트 파일 | 테스트 | 결과 |
 |---|---|---|---|
@@ -416,20 +458,27 @@ select id, device_code, device_name, device_role, is_active
 | API-04 | `apps/inspections/tests.py` | `SessionAPITest.test_stop_without_running_session` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_anonymous_unauthorized` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_empty_day_is_na` | ok |
+| API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_gap_final_and_correction_kpi` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_line_flowing` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_live_api` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_no_session_and_no_model` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_recent_limited_to_20` | ok |
+| API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_resolved_alerts_today` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_review_clears_waiting` | ok |
 | API-05 | `apps/inspections/tests.py` | `LiveStateTest.test_today_kpi` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_bad_filter_rejected` | ok |
+| API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_detail_attempts` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_detail_failed_row` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_detail_has_detections_review_corrections` | ok |
+| API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_detail_without_raw_logs_has_empty_attempts` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_filter_failed` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_filter_period` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_filter_review_waiting` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_final_decision_correction_then_review_then_ai` | ok |
+| API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_final_source` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_list_mixes_failed_rows_newest_first` | ok |
+| API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_list_rows_have_reasons` | ok |
+| API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_list_rows_have_retry_count` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_login_required` | ok |
 | API-06 | `apps/inspections/tests.py` | `InspectionHistoryAPITest.test_page_has_50_rows` | ok |
 | API-07 | `apps/inspections/tests.py` | `ReviewAPITest.test_admin_can_review` | ok |
@@ -469,3 +518,17 @@ select id, device_code, device_name, device_role, is_active
 | API-15 | `apps/devices/tests.py` | `DeviceAPITest.test_swap_after_deactivate` | ok |
 | API-16 | `apps/devices/tests.py` | `DeviceAPITest.test_alerts_days_out_of_range` | ok |
 | API-16 | `apps/devices/tests.py` | `DeviceAPITest.test_alerts_recent_days_without_unknown` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_admin_can_list` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_bad_date_rejected` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_corrected_back_is_still_correction` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_default_is_today` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_list_of_day_newest_first` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_login_required` | ok |
+| API-19 | `apps/inspections/tests.py` | `ReviewListAPITest.test_one_query` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_admin_only` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_bad_date_rejected` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_default_is_today` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_list_of_day_newest_first` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_one_query` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_other_day` | ok |
+| API-20 | `apps/inspections/tests.py` | `CorrectionListAPITest.test_read_only` | ok |

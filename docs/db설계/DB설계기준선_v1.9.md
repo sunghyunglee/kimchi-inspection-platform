@@ -5,7 +5,7 @@
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
 | 버전 | 설계 기준선 v1.9 (ERD v1.0 · 화면 v1.6.2 · 파이프라인 v1.7) |
 | 작성자 | Sung Hyung Lee |
-| 작성일 | 2026-12-10 |
+| 작성일 | 2026-12-15 |
 
 ## 1. 기준선 요약
 
@@ -21,7 +21,7 @@
 | 테이블 · 컬럼 | TBL-01~14, 컬럼 ID TBL-NN-CNN |
 | 기능 · 화면 | F-001~F-023, SCR-01-1~SCR-06 (화면 9개), 화면 요소 ID SCR-…-ENN |
 | 업무 규칙 · KPI | BR-01~26, KPI-01~16 |
-| 파이프라인 · 검증 | PL-01~08, TC-01~19 |
+| 파이프라인 · 검증 | PL-01~08, TC-01~20 |
 
 ## 2. 기준선 문서
 
@@ -39,7 +39,7 @@
 | 07-2_테이블명세서_검사결과경보집계 | v1.9 (ERD v1.0) | TBL-07~14 명세, FK·제약·인덱스 |
 | 08_DataMart설계서 | v1.9 | 집계 테이블 3개 설계 |
 | 09_데이터매핑정의서 | v1.9 | 파이프라인 목록, 파이프라인–기능 대조, 컬럼 매핑 |
-| 10_데이터검증시나리오 | v1.9 | 샘플 검증, TC-01~19, 검증 쿼리 |
+| 10_데이터검증시나리오 | v1.9 | 샘플 검증, TC-01~20, 검증 쿼리 |
 | 11_설계변경이력 | v1.9 | 버전별 변경 |
 | 업무규칙및판정기준서 | v1.9 | 판정 값·단계·규칙 R1.0, 카메라 판단, 경보, BR-01~26 |
 | 3-1_데이터계층설계 | v1.9 | 원천·정제·Mart 계층, 흐름 DF-01~05, 재판정 |
@@ -63,7 +63,7 @@
 | TBL-13 | `mart_daily` | `MartDaily` | 일별 검사 통계 | analytics | 13 |  |
 | TBL-14 | `mart_defect_daily` | `MartDefectDaily` | 이물 종류별 일별 통계 | analytics | 8 |  |
 
-## 4. 구현 대조 (main `2fc12f9`, 2026-12-10)
+## 4. 구현 대조 (main `b902256`, 2026-12-15)
 
 | 단계 | 테이블 | 컬럼 | PR · 커밋 |
 |---|---|---|---|
@@ -71,13 +71,15 @@
 | B2a 검사 요청 · 원천 | `inspection_session`, `inspection_job`, `raw_inference_log` | 29 | #25 · `5405e6f` |
 | B2b 검사 결과 · 사람의 기록 | `inference_event`, `detection_result`, `manual_review`, `decision_correction` | 32 | #27 · `af8cc9e` |
 | B3 경보 · 일별 통계 | `alert`, `mart_snapshot`, `mart_daily`, `mart_defect_daily` | 40 | #29 · `13d3e66` |
-| 합계 | 14개 | 131 | |
+| A-3 검사 요청 사진 · 시각 | `inspection_job` | 3 | #73 · `4c244a2` |
+| 합계 | 14개 | 134 | |
 
 | 비교 항목 | 결과 |
 |---|---|
 | 테이블 이름 · 테이블 논리명 | 14개 같음 |
-| 컬럼 논리명 (FK 제외) | 116개 중 113개 같음, 3개 코드에 아직 없음 |
-| 컬럼 물리명 · 자료형 · NULL 허용 | 134개 중 131개 같음. `inspection_job.frame_ref` · `captured_at` · `started_at` (ERD v1.0에서 추가) 코드에 아직 없음 |
-| 제약조건 · 인덱스 | CK·IX 이름으로 모델에 있음 |
+| 컬럼 논리명 (FK 제외) | 116개 같음 |
+| 컬럼 물리명 · 자료형 · NULL 허용 | 134개 같음 (`inspection_job.frame_ref` · `captured_at` NOT NULL, `started_at` NULL 허용) |
+| 제약조건 · 인덱스 | CK·IX 이름으로 모델에 있음 (CK-07 `started_at` 조건 2개 포함) |
 | FK 논리명 | 명세 "시작자ID", 코드 "시작자" (명세 규칙, 차이 아님) |
+| 4c244a2 뒤 변경 | 모델 · 마이그레이션 변화 없음 (컬럼이 아닌 조회용 값 `FinalSource` 선택지만 추가) |
 | DBMS | 설계 PostgreSQL 16, 지금 코드 SQLite (전환은 구현 후반) |

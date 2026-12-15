@@ -28,7 +28,7 @@
 
 ## 2. ERD (v1.0)
 
-[![ERD v1.0](./images/erd-v1.0.png)](./images/erd-v1.0.png)
+[![ERD v1.0](../images/erd-v1.0.png)](../images/erd-v1.0.png)
 
 | 표기 | 의미 |
 |---|---|
