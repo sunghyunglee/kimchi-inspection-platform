@@ -2,12 +2,15 @@
 
 | 항목 | 내용 |
 |---|---|
+| 용도 | API ID마다 Method · 주소 · View · 요청 · 응답 모양 · 구현 PR을 한 장에서 찾는다 |
 | 시스템 | 김치 배추 검사 플랫폼 (kimchi-inspection-platform) |
 | 기준 | 구현 코드 main `b902256` · 설계 기준선 v1.9 |
 | 작성자 | Sung Hyung Lee |
 | 작성일 | 2026-12-15 |
 
 ## 1. API 목록
+
+화면 요소 ID 칸의 구현 HTML id는 화면개발 03, 화면이 부르는 때 · 읽는 칸은 화면개발 07.
 
 <table>
 <colgroup><col style="width:6%"><col style="width:11%"><col style="width:5%"><col style="width:18%"><col style="width:18%"><col style="width:5%"><col style="width:10%"><col style="width:7%"><col style="width:11%"><col style="width:9%"></colgroup>
