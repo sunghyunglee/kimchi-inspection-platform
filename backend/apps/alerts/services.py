@@ -12,6 +12,7 @@ from apps.inspections.services import (
 )
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Max
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
@@ -65,8 +66,10 @@ def active_camera(role):
 def check_inspection_gap(session, inspection, monitor, now):
     """
     검사 공백 (BR-06): 배추가 흐르는데 공백 기준 시각부터 5분 넘게 검사 카메라 사진이 없음
-    공백 기준 시각 = max(흐름 시작, 그 세션 마지막 요청 회차 + 검사 주기, 세션 시작)
+    공백 기준 시각 = max(흐름 시작, 그 세션 마지막 요청 회차 + 검사 주기, 세션 시작,
+    그 카메라의 마지막으로 해소된 검사 공백의 끝)
     카메라 수신 시각(last_seen_at)은 쓰지 않음: 사진 고르는 기준(next_round_start)과 같게
+    수동 해소 뒤에도 사진이 없으면 앞 공백 끝부터 5분 뒤 다시 경보 (같은 공백 시작으로 겹쳐 열리지 않음)
     """
     window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
     if monitor.last_motion_at is None or monitor.last_motion_at < now - window:
@@ -75,6 +78,13 @@ def check_inspection_gap(session, inspection, monitor, now):
     candidates = [session.started_at, next_round_start(session)]
     if monitor.motion_started_at:
         candidates.append(monitor.motion_started_at)
+    last_gap_ended_at = Alert.objects.filter(
+        device=inspection,
+        alert_type=AlertType.INSPECTION_GAP,
+        status=AlertStatus.RESOLVED,
+    ).aggregate(last=Max("gap_ended_at"))["last"]
+    if last_gap_ended_at:
+        candidates.append(last_gap_ended_at)
     gap_started_at = max(candidates)
     if now - gap_started_at < timedelta(minutes=settings.GAP_THRESHOLD_MIN):
         return None

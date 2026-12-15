@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from io import StringIO
 from unittest import mock
 
-from apps.accounts.models import User
+from apps.accounts.models import User, UserRole
 from apps.devices.models import Device, DeviceRole, DeviceType
 from apps.inspections.models import (
     InspectionJob,
@@ -11,6 +11,7 @@ from apps.inspections.models import (
     JobStatus,
     SessionStatus,
 )
+from apps.inspections.services import gap_minutes
 from apps.inspections.tests import InspectionResultTestData
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
@@ -152,6 +153,13 @@ class CheckAlertsTest(TestCase):
         cls.worker = User.objects.create_user(
             "worker1", password="kimchi-line-01", full_name="김작업"
         )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="이관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
         cls.inspection = Device.objects.create(
             device_code="CAM-01",
             device_name="검사 카메라",
@@ -231,6 +239,53 @@ class CheckAlertsTest(TestCase):
         result = services.check_alerts(now=self.at(13, 6))
         self.assertEqual(result.opened, [])
         self.assertEqual(Alert.objects.count(), 1)
+
+    def resolve_gap_manually(self, at):
+        # 13:05 검사 공백 경보 → 관리자가 흐르는 중에 수동 해소 (BR-21: 공백 끝 = 감시 카메라 마지막 움직임)
+        services.check_alerts(now=self.at(13, 5))
+        alert = Alert.objects.get(alert_type=AlertType.INSPECTION_GAP)
+        self.set_monitor(last_motion_at=at - timedelta(seconds=10))
+        return services.resolve_alert(self.admin, alert, "커넥터 확인", now=at)
+
+    def test_no_gap_right_after_manual_resolve(self, broadcast):
+        # 13:10 수동 해소 (공백 끝 13:09:50), 사진은 여전히 없음 → 다음 점검에서 같은 공백으로 다시 열지 않음
+        first = self.resolve_gap_manually(self.at(13, 10))
+        self.assertEqual(first.gap_ended_at, self.at(13, 9, 50))
+        self.set_monitor(last_motion_at=self.at(13, 10, 50))
+        result = services.check_alerts(now=self.at(13, 11))
+        self.assertEqual(result.opened, [])
+        self.set_monitor(last_motion_at=self.at(13, 14, 40))
+        result = services.check_alerts(now=self.at(13, 14, 49))
+        self.assertEqual(result.opened, [])
+
+    def test_gap_reopens_five_minutes_after_resolved_end(self, broadcast):
+        # 앞 공백 끝 13:09:50부터 5분 → 13:14:50에 새 경보, 공백 시작 = 앞 공백 끝
+        self.resolve_gap_manually(self.at(13, 10))
+        self.set_monitor(last_motion_at=self.at(13, 14, 40))
+        result = services.check_alerts(now=self.at(13, 14, 50))
+        alert = result.opened[0]
+        self.assertEqual(alert.alert_type, AlertType.INSPECTION_GAP)
+        self.assertEqual(alert.gap_started_at, self.at(13, 9, 50))
+        self.assertEqual(Alert.objects.filter(status=AlertStatus.OPEN).count(), 1)
+
+    def test_gap_minutes_do_not_overlap_after_manual_resolve(self, broadcast):
+        # 13:00 ~ 13:09:50 (10분) + 13:09:50 ~ 13:20 진행 중 (11분) = 21분
+        # 같은 시작으로 다시 열렸다면 10분 + 20분 = 30분
+        self.resolve_gap_manually(self.at(13, 10))
+        self.set_monitor(last_motion_at=self.at(13, 14, 40))
+        services.check_alerts(now=self.at(13, 14, 50))
+        day = timezone.localdate(self.at(13, 0))
+        self.assertEqual(gap_minutes(day, self.at(13, 20)), 21)
+
+    def test_new_flow_counts_from_flow_start_after_resolved_gap(self, broadcast):
+        # 수동 해소 뒤 라인이 멈췄다가 13:30에 다시 흐르면 공백 기준은 흐름 시작 13:30 (앞 공백 끝보다 늦음)
+        self.resolve_gap_manually(self.at(13, 10))
+        self.set_monitor(
+            last_motion_at=self.at(13, 34, 50), motion_started_at=self.at(13, 30)
+        )
+        self.assertEqual(services.check_alerts(now=self.at(13, 34, 59)).opened, [])
+        alert = services.check_alerts(now=self.at(13, 35)).opened[0]
+        self.assertEqual(alert.gap_started_at, self.at(13, 30))
 
     def test_no_session_no_alert_but_stale_job_cleaned(self, broadcast):
         # BR-18: 세션이 닫혀 있으면 경보 없음, 멈춘 요청 정리는 함
