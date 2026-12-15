@@ -470,38 +470,6 @@ function isRecent(value, seconds) {
 
 // ---------- 공통 도우미 ----------
 
-function addCell(row, text = "") {
-    const cell = document.createElement("td");
-    cell.textContent = text;
-    row.append(cell);
-    return cell;
-}
-
-function makeBadge(className, text, data) {
-    const badge = document.createElement("span");
-    badge.className = className;
-    badge.textContent = text;
-    Object.assign(badge.dataset, data);
-    return badge;
-}
-
-function renderTableMessage(tbody, columns, text) {
-    const row = document.createElement("tr");
-    const cell = addCell(row, text);
-    cell.colSpan = columns;
-    cell.className = "table-empty";
-    tbody.replaceChildren(row);
-}
-
-function setText(id, text) {
-    document.getElementById(id).textContent = text;
-}
-
-function setBusy(button, busy, label) {
-    button.disabled = busy;
-    button.textContent = label;
-}
-
 // 401 = 재발급도 실패(apiFetch가 로그아웃 중), 403 = 관리자가 아님 → 작업자 화면
 function handleAuthStatus(status) {
     if (status === 401) {
@@ -522,19 +490,6 @@ function showLoadError(error, action) {
         }
     } else {
         showMessage(pageMessage, "서버에 연결하지 못했습니다.");
-    }
-}
-
-// 응답 본문의 detail 또는 칸별 목록을 글자로 (JSON이 아니면 "오류 {status}")
-async function readError(response) {
-    try {
-        const data = await response.json();
-        if (data.detail) {
-            return String(data.detail);
-        }
-        return Object.values(data).flat().join(" ") || `오류 ${response.status}`;
-    } catch (error) {
-        return `오류 ${response.status}`;
     }
 }
 

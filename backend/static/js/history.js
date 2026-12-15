@@ -873,41 +873,4 @@ function mutedText(text) {
     return span;
 }
 
-function addCell(row, text = "") {
-    const cell = document.createElement("td");
-    cell.textContent = text;
-    row.append(cell);
-    return cell;
-}
-
-function renderTableMessage(tbody, columns, text) {
-    const row = document.createElement("tr");
-    const cell = addCell(row, text);
-    cell.colSpan = columns;
-    cell.className = "table-empty";
-    tbody.replaceChildren(row);
-}
-
-function setText(id, text) {
-    document.getElementById(id).textContent = text;
-}
-
-function setBusy(button, busy, label) {
-    button.disabled = busy;
-    button.textContent = label;
-}
-
-// 응답 본문의 detail 또는 칸별 목록을 글자로 (JSON이 아니면 "오류 {status}")
-async function readError(response) {
-    try {
-        const data = await response.json();
-        if (data.detail) {
-            return String(data.detail);
-        }
-        return Object.values(data).flat().join(" ") || `오류 ${response.status}`;
-    } catch (error) {
-        return `오류 ${response.status}`;
-    }
-}
-
 document.addEventListener("DOMContentLoaded", initHistoryPage);

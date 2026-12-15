@@ -940,22 +940,7 @@ function renderCloseChecks(live, openAlerts) {
     );
 }
 
-// ---------- 도우미 (history.js · reviews.js에서 복사, SCR-05 머지 뒤 공통 파일로 모음) ----------
-
-function addCell(row, text = "") {
-    const cell = document.createElement("td");
-    cell.textContent = text;
-    row.append(cell);
-    return cell;
-}
-
-function renderTableMessage(tbody, columns, text) {
-    const row = document.createElement("tr");
-    const cell = addCell(row, text);
-    cell.colSpan = columns;
-    cell.className = "table-empty";
-    tbody.replaceChildren(row);
-}
+// ---------- 공통 도우미 ----------
 
 function mutedText(text) {
     const paragraph = document.createElement("p");
@@ -969,23 +954,6 @@ function mutedItem(text) {
     item.className = "muted";
     item.textContent = text;
     return item;
-}
-
-function setText(id, text) {
-    document.getElementById(id).textContent = text;
-}
-
-// 응답 본문의 detail 또는 칸별 목록을 글자로 (JSON이 아니면 "오류 {status}")
-async function readError(response) {
-    try {
-        const data = await response.json();
-        if (data.detail) {
-            return String(data.detail);
-        }
-        return Object.values(data).flat().join(" ") || `오류 ${response.status}`;
-    } catch (error) {
-        return `오류 ${response.status}`;
-    }
 }
 
 document.addEventListener("DOMContentLoaded", initDashboardPage);

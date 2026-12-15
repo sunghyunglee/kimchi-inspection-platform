@@ -336,7 +336,7 @@ function tickWaitCells() {
 
 // 쪽 버튼: ‹ · 1 · … · 지금 앞뒤 2개 · … · 끝 · › (1쪽뿐이면 숨김, SCR-03과 같은 규칙)
 // history.js에서 복사해 고쳐 씀. 다른 점: renderPager는 인자 없이 page · queueCount를 씀, pageNumbers 안 목록 이름 numbers,
-// pagerButton에 data-off(원래 꺼진 ‹ · ›), lockPagerButtons는 새 함수. 공통 파일로 모으기는 SCR-05 머지 뒤 refactor에서
+// pagerButton에 data-off(원래 꺼진 ‹ · ›), lockPagerButtons는 새 함수. 두 화면 내용이 달라 ui.js에 넣지 않음 (쪽 버튼 화면이 더 생기면 그때 모음)
 function renderPager() {
     const last = Math.max(1, Math.ceil(queueCount / PAGE_SIZE));
     queuePager.hidden = last === 1;
@@ -837,21 +837,6 @@ function onTodayKeydown(event) {
 
 // ---------- 공통 도우미 ----------
 
-function addCell(row, text = "") {
-    const cell = document.createElement("td");
-    cell.textContent = text;
-    row.append(cell);
-    return cell;
-}
-
-function renderTableMessage(tbody, columns, text) {
-    const row = document.createElement("tr");
-    const cell = addCell(row, text);
-    cell.colSpan = columns;
-    cell.className = "table-empty";
-    tbody.replaceChildren(row);
-}
-
 // 목록 자리 [다시 시도] (누르면 꺼지고, 다시 그릴 때 사라짐)
 function retryButton(onClick) {
     const button = document.createElement("button");
@@ -863,23 +848,6 @@ function retryButton(onClick) {
         onClick();
     });
     return button;
-}
-
-function setText(id, text) {
-    document.getElementById(id).textContent = text;
-}
-
-// 응답 본문의 detail 또는 칸별 목록을 글자로 (JSON이 아니면 "오류 {status}")
-async function readError(response) {
-    try {
-        const data = await response.json();
-        if (data.detail) {
-            return String(data.detail);
-        }
-        return Object.values(data).flat().join(" ") || `오류 ${response.status}`;
-    } catch (error) {
-        return `오류 ${response.status}`;
-    }
 }
 
 document.addEventListener("DOMContentLoaded", initReviewsPage);

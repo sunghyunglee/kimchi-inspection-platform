@@ -522,6 +522,24 @@ class PageShellTest(TestCase):
             html=True,
         )
 
+    def test_common_scripts_load_before_page_script(self):
+        # base.html 공통 스크립트 순서: api.js → timefmt.js → ui.js → 화면 스크립트 (화면 스크립트가 공통 함수를 씀)
+        pages = {
+            "login-page": "js/login.js",
+            "signup-page": "js/signup.js",
+            "inspection-page": "js/inspection.js",
+            "inspection-history-page": "js/history.js",
+            "inspection-review-page": "js/reviews.js",
+            "dashboard-page": "js/dashboard.js",
+            "device-page": "js/devices.js",
+        }
+        for name, page_script in pages.items():
+            with self.subTest(page=name):
+                content = self.client.get(reverse(name)).content.decode()
+                common = ["js/api.js", "js/timefmt.js", "js/ui.js"]
+                order = [content.index(script) for script in common + [page_script]]
+                self.assertEqual(order, sorted(order))
+
 
 class SessionAPITest(APITestCase):
     """
