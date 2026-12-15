@@ -1,0 +1,34 @@
+"""
+AI 서버 시작점: 앱을 만들고 주소(api/predict.py)를 연결한다
+실행 (ai-server 폴더에서): uvicorn main:app --host 127.0.0.1 --port 8001
+"""
+
+import logging
+from contextlib import asynccontextmanager
+
+from api.predict import router as predict_router
+from fastapi import FastAPI
+from models import yolo_model
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("ai-server")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    # 모델은 import 때 읽혀 있음. 여기서는 미리 추론 1회만 (첫 요청이 5초를 넘지 않게)
+    if yolo_model.model is None:
+        logger.error("[MODEL] 모델 없음, /health 503: %s", yolo_model.MODEL_PATH)
+    else:
+        warmup_ms = yolo_model.warm_up(yolo_model.model)
+        logger.info(
+            "[MODEL READY] model_key=%s file=%s warmup_ms=%d",
+            yolo_model.MODEL_KEY,
+            yolo_model.MODEL_PATH.name,
+            warmup_ms,
+        )
+    yield
+
+
+app = FastAPI(title="김치 이물 검출 AI 서버", lifespan=lifespan)
+app.include_router(predict_router)
