@@ -3,22 +3,39 @@
 """
 
 import main
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from models import yolo_model
 
 
+class FakeBoxes:
+    def __init__(self, rows):
+        data = np.array(rows, dtype=float).reshape(-1, 6)
+        self.xyxy, self.conf, self.cls = data[:, :4], data[:, 4], data[:, 5]
+
+    def __len__(self):
+        return len(self.cls)
+
+
+class FakeResult:
+    def __init__(self, rows):
+        self.boxes = FakeBoxes(rows)
+
+
 class FakeModel:
-    """YOLO 대신 쓰는 가짜 모델: 부를 때 받은 설정만 적어 둠"""
+    """YOLO 대신: rows = [[x1, y1, x2, y2, conf, class_id], ...]"""
 
     names = {i: f"c{i}" for i in range(7)}
 
-    def __init__(self):
-        self.calls = []
+    def __init__(self, rows=(), error=None):
+        self.rows, self.error, self.calls = list(rows), error, []
 
     def predict(self, image, **kwargs):
         self.calls.append(kwargs)
-        return []
+        if self.error:
+            raise self.error
+        return [FakeResult(self.rows)]
 
 
 @pytest.fixture

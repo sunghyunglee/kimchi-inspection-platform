@@ -8,8 +8,9 @@
 | 경로 | 하는 일 |
 |---|---|
 | `main.py` | 앱을 만들고 주소를 연결, 켤 때 미리 추론 1회 |
-| `api/predict.py` | 주소: `GET /health` |
-| `schemas/predict_schema.py` | 응답 모양 |
+| `api/predict.py` | 주소: `GET /health`, `POST /predict/image` |
+| `services/predict_service.py` | 실제 계산: 추론, 박스 정리, 흐림 판단 |
+| `schemas/predict_schema.py` | 응답 모양 (상태 · 추론 · 오류) |
 | `models/yolo_model.py` | 가중치 파일을 켤 때 한 번 읽음, model_key · 추론 설정 · 이물 종류 대응표 |
 | `check_model.py` | 서버 없이 모델만 돌려 보는 확인용 |
 | `tests/` | 테스트 (가짜 모델을 써서 가중치 파일 없이 돎) |
@@ -55,11 +56,38 @@ curl http://127.0.0.1:8001/health
 - 정상 (200): `{"status":"ok","model_key":"kimchi-yolo11n-640-tmp1"}`
 - 모델 없음 (503): `{"error":"model_not_loaded","detail":"모델을 읽지 못했습니다"}`
 
+사진 1장 추론 (사진 + 폼 4칸, Django가 보내는 모양과 같음):
+
+```bash
+curl -s http://127.0.0.1:8001/predict/image \
+  -F "file=@사진.jpg" \
+  -F "request_key=확인용-1" -F "device_code=CAM-01" \
+  -F "frame_ref=frames/확인용.jpg" -F "captured_at=2026-12-16T12:00:00+09:00"
+```
+
+- 정상 (200): `{"model_key":"kimchi-yolo11n-640-tmp1","detections":[{"class_id":1,"class_name":"plastic_stone_metal","box_confidence":0.5249,"bbox":[x1,y1,x2,y2]}],"frame_quality":"ok","elapsed_ms":숫자}`
+  - bbox는 원본 사진 픽셀 좌표, class_name은 영어 이름 (backend와 같은 대응표)
+  - 박스 점수 0.25 이상이 모두 옴. 0.3 미만 박스를 빼는 일과 판정은 Django가 함
+  - frame_quality: 회색조로 읽어 긴 변 640에 맞춘 뒤(작은 사진은 키움) 라플라시안 분산이 100 미만이면 `blur`
+- 오류 본문은 모두 `{"error":"코드","detail":"설명"}`
+
+| 상태 | error | 언제 |
+|---|---|---|
+| 400 | `image_too_large` | 사진이 20MB보다 큼 |
+| 400 | `invalid_image` | 빈 파일이거나 사진으로 읽을 수 없음 |
+| 422 | `invalid_request` | file 또는 폼 4칸 중 빠진 것이 있음 (detail에 칸 이름) |
+| 500 | `inference_error` | 추론 중 오류 |
+| 503 | `model_not_loaded` | 모델을 읽지 못함 |
+
+요청마다 `[PREDICT] request_key=... detections=... frame_quality=... elapsed_ms=...` 로그가 한 줄 나옵니다. request_key로 Django 쪽 검사 요청과 이어 볼 수 있습니다.
+
 ## 테스트
 
 ```bash
-uv pip install -r requirements-test.txt
+uv pip install pytest
 python -m pytest
 ```
 
-CI는 가중치 파일 없이 `requirements-test.txt`만 설치해서 같은 테스트를 돌립니다.
+- PC의 `.venv`에는 `requirements.txt`로 나머지가 이미 깔려 있어서 pytest만 더 설치합니다.
+- `requirements-test.txt`는 CI용입니다. CI는 가중치 파일 · torch 없이 이것만 설치해서 같은 테스트를 돌립니다 (opencv는 화면 없는 headless판).
+- PC의 `.venv`에는 `requirements-test.txt`를 설치하지 않습니다. opencv가 두 벌(opencv-python · headless) 깔리게 됩니다.

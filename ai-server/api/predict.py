@@ -1,14 +1,23 @@
 """
-AI 서버 주소 (설계 12 문서 10.1): GET /health
-요청을 받아 확인하고 결과를 JSON으로 돌려준다. 판정 · 저장은 Django가 한다
+AI 서버 주소 2개 (설계 12 문서 10.1): GET /health, POST /predict/image
+요청을 받아 확인하고 services를 불러 결과를 JSON으로 돌려준다. 판정 · 저장은 Django가 한다
 """
 
-from fastapi import APIRouter
+import logging
+import time
+
+from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 from models import yolo_model
-from schemas.predict_schema import ErrorResponse, HealthResponse
+from schemas.predict_schema import ErrorResponse, HealthResponse, PredictResponse
+from services.predict_service import detect, frame_quality, read_image
+
+logger = logging.getLogger("ai-server")
 
 router = APIRouter(tags=["predict"])
+
+# 사진 1장 크기 한도 (설계 12 문서 10.1, 넘으면 400 image_too_large)
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 def error_response(status_code, error, detail):
@@ -28,3 +37,56 @@ def health():
     if yolo_model.model is None:
         return error_response(503, "model_not_loaded", "모델을 읽지 못했습니다")
     return {"status": "ok", "model_key": yolo_model.MODEL_KEY}
+
+
+@router.post(
+    "/predict/image",
+    response_model=PredictResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def predict_image(
+    file: UploadFile = File(...),
+    request_key: str = Form(...),
+    device_code: str = Form(...),
+    frame_ref: str = Form(...),
+    captured_at: str = Form(...),
+):
+    """
+    사진 1장 추론. 폼 4칸은 로그로 요청을 찾는 데만 씀 (frame_ref를 파일 경로로 쓰지 않음)
+    """
+    model = yolo_model.model
+    if model is None:
+        return error_response(503, "model_not_loaded", "모델을 읽지 못했습니다")
+    started = time.perf_counter()
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return error_response(400, "image_too_large", "사진이 20MB보다 큽니다")
+    image = read_image(data)
+    if image is None:
+        return error_response(400, "invalid_image", "사진을 읽을 수 없습니다")
+    try:
+        detections = detect(model, image)
+    except Exception:
+        logger.exception("[PREDICT ERROR] request_key=%s", request_key)
+        return error_response(500, "inference_error", "추론 중 오류가 났습니다")
+    quality = frame_quality(data)
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    logger.info(
+        "[PREDICT] request_key=%s device_code=%s detections=%d frame_quality=%s elapsed_ms=%d",
+        request_key,
+        device_code,
+        len(detections),
+        quality,
+        elapsed_ms,
+    )
+    return {
+        "model_key": yolo_model.MODEL_KEY,
+        "detections": detections,
+        "frame_quality": quality,
+        "elapsed_ms": elapsed_ms,
+    }

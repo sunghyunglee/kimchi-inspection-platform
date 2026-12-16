@@ -6,8 +6,10 @@ AI 서버 시작점: 앱을 만들고 주소(api/predict.py)를 연결한다
 import logging
 from contextlib import asynccontextmanager
 
+from api.predict import error_response
 from api.predict import router as predict_router
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from models import yolo_model
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -32,3 +34,12 @@ async def lifespan(app):
 
 app = FastAPI(title="김치 이물 검출 AI 서버", lifespan=lifespan)
 app.include_router(predict_router)
+
+
+@app.exception_handler(RequestValidationError)
+def on_validation_error(request, exc):
+    # FastAPI 기본 422 본문 대신 오류 본문 약속 모양으로
+    fields = sorted({str(e["loc"][-1]) for e in exc.errors()})
+    return error_response(
+        422, "invalid_request", f"요청 형식 오류: {', '.join(fields)}"
+    )
