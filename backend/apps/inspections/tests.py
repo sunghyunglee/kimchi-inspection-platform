@@ -1,3 +1,4 @@
+import ast
 import shutil
 import tempfile
 import uuid
@@ -2609,3 +2610,166 @@ class LiveStateTest(APITestCase):
     def test_anonymous_unauthorized(self):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class AIServerContractTest(TestCase):
+    """
+    실제 AI 서버(POST /predict/image) 응답 1개가 호출 · 응답 검사 · 판정 · 저장을 그대로 통과하는지 (서버 없이 돎)
+    응답은 kimchi-yolo11n-640-tmp1 모델로 Val 표본 1장(250410_150559581998.jpg)을 추론한 그대로
+    """
+
+    fixtures = ["mock_model", "tmp1_model"]
+
+    REAL_RESPONSE = {
+        "model_key": "kimchi-yolo11n-640-tmp1",
+        "detections": [
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.8703,
+                "bbox": [1216.5, 978.3, 1362.7, 1119.8],
+            },
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.8599,
+                "bbox": [3010.8, 542.0, 3180.2, 684.7],
+            },
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.4802,
+                "bbox": [2467.0, 644.7, 2560.0, 958.9],
+            },
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.3957,
+                "bbox": [2504.7, 633.3, 2581.2, 931.3],
+            },
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.3923,
+                "bbox": [732.7, 499.3, 900.4, 594.4],
+            },
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.3281,
+                "bbox": [2387.2, 671.1, 2543.2, 958.9],
+            },
+            {
+                "class_id": 6,
+                "class_name": "green_onion_pepper",
+                "box_confidence": 0.2967,
+                "bbox": [2519.3, 631.8, 2585.2, 857.0],
+            },
+        ],
+        "frame_quality": "ok",
+        "elapsed_ms": 197,
+    }
+
+    @classmethod
+    def setUpTestData(cls):
+        worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.session = InspectionSession.objects.create(started_by=worker)
+
+    def setUp(self):
+        media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, media)
+        override = override_settings(
+            MEDIA_ROOT=media,
+            AI_USE_MOCK=False,
+            AI_SERVER_URL="http://127.0.0.1:8001",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        frame_ref = "frames/2026/12/16/120000.jpg"
+        (media / frame_ref).parent.mkdir(parents=True)
+        (media / frame_ref).write_bytes(b"jpg")
+        captured_at = timezone.make_aware(datetime(2026, 12, 16, 12, 0))
+        self.job = InspectionJob.objects.create(
+            session=self.session,
+            device=self.camera,
+            request_key=services.make_request_key(self.session.id, captured_at),
+            scheduled_at=captured_at,
+            frame_ref=frame_ref,
+            captured_at=captured_at,
+        )
+
+    @mock.patch("apps.ai_gateway.services.requests.post")
+    def test_real_response_goes_through(self, post):
+        post.return_value = mock.Mock(status_code=200)
+        post.return_value.json.return_value = self.REAL_RESPONSE
+        event = services.run_inference(self.job.id)
+
+        # 보낸 요청: 사진 파일 + 폼 4칸, request_key는 요청 행 값
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "http://127.0.0.1:8001/predict/image")
+        self.assertIn("file", kwargs["files"])
+        self.assertEqual(kwargs["data"]["request_key"], str(self.job.request_key))
+
+        # 판정 R1.0: 0.5 이상 박스가 있어 NG, 0.3 미만 박스 1개는 저장하지 않음
+        self.assertEqual(event.decision, Decision.NG)
+        self.assertEqual(
+            event.reasons,
+            [
+                "foreign_object:green_onion_pepper:0.87",
+                "foreign_object:green_onion_pepper:0.86",
+            ],
+        )
+        self.assertEqual(event.ai_model.model_key, "kimchi-yolo11n-640-tmp1")
+        self.assertEqual(event.predicted_label, "foreign_object")
+        self.assertEqual(event.max_confidence, 0.8703)
+        self.assertEqual(event.detect_count, 6)
+        self.assertEqual(
+            list(event.detections.order_by("id").values_list("bbox", flat=True)),
+            [d["bbox"] for d in self.REAL_RESPONSE["detections"][:6]],
+        )
+
+        # 원천에는 응답 그대로 (박스 7개), 요청은 SUCCESS
+        raw_log = RawInferenceLog.objects.get(job=self.job)
+        self.assertEqual(raw_log.http_status, 200)
+        self.assertEqual(raw_log.response_payload, self.REAL_RESPONSE)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.SUCCESS)
+
+        # fixture를 mock 다음에 넣으면 사용 중 모델은 tmp1 하나
+        self.assertEqual(
+            list(
+                AIModel.objects.filter(is_active=True).values_list(
+                    "model_key", flat=True
+                )
+            ),
+            ["kimchi-yolo11n-640-tmp1"],
+        )
+
+
+class ClassNamesMatchAIServerTest(SimpleTestCase):
+    """
+    이물 종류 대응표가 AI 서버(ai-server/models/yolo_model.py)와 글자까지 같은지
+    AI 서버 파일을 import하지 않고 ast로 읽음 (torch 없이 돎)
+    """
+
+    def test_same_as_ai_server(self):
+        path = settings.BASE_DIR.parent / "ai-server" / "models" / "yolo_model.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tables = [
+            ast.literal_eval(node.value)
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == "CLASS_NAMES" for t in node.targets
+            )
+        ]
+        self.assertEqual(tables, [services.CLASS_NAMES])
