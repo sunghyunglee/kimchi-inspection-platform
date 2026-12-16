@@ -1,4 +1,6 @@
 fastapi==0.168.1
 httpx2==2.18.1
 numpy==2.4.6
+opencv-python-headless==5.1.0.95
 pytest==9.2.0
+python-multipart==0.0.34
