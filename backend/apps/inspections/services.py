@@ -246,15 +246,8 @@ def create_inspection_job(now=None):
             transaction.on_commit(lambda: broadcast_device_status(camera))
             if gap:
                 transaction.on_commit(lambda: broadcast_alert_resolved(gap))
-    except IntegrityError as exc:
+    except IntegrityError:
         # 같은 회차를 이미 만듦 (TC-05), 카메라 갱신도 함께 취소됨
-        logger.warning(
-            "요청 저장 오류를 같은 회차로 처리했습니다 (TC-05): "
-            "세션 %s, 회차 %s, 오류 %s",
-            session.id,
-            scheduled_at,
-            exc,
-        )
         return JobCreateResult(skip_reason="같은 회차 요청이 이미 있습니다.")
 
     return JobCreateResult(job=job)
@@ -306,15 +299,8 @@ def run_inference(job_id):
                 )
                 job.retry_count = attempt_no - 1
                 job.save(update_fields=["retry_count", "updated_at"])
-        except IntegrityError as exc:
+        except IntegrityError:
             # CK-08: 이미 기록된 시도
-            logger.warning(
-                "원천 저장 오류를 이미 기록된 시도로 처리했습니다 (CK-08): "
-                "요청 %s, 시도 %s, 오류 %s",
-                job.id,
-                attempt_no,
-                exc,
-            )
             return None
         if result.http_status == 200:
             return refine_inference(job, raw_log)
@@ -425,15 +411,8 @@ def refine_inference(job, raw_log):
             transaction.on_commit(lambda: broadcast_event_created(event))
             if alert:
                 transaction.on_commit(lambda: broadcast_alert_opened(alert))
-    except IntegrityError as exc:
+    except IntegrityError:
         # TC-06: 같은 요청의 결과가 이미 있음 (InferenceEvent.job_id UNIQUE)
-        logger.warning(
-            "결과 저장 오류를 이미 있는 결과로 처리했습니다 (TC-06): "
-            "요청 %s, 원천 %s, 오류 %s",
-            job.id,
-            raw_log.id,
-            exc,
-        )
         return None
     return event
 
