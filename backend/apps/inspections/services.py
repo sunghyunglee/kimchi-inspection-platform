@@ -330,6 +330,7 @@ def refine_inference(job, raw_log):
     """
     PL-03 정제: 마지막 성공 원천(HTTP 200)으로 결과·검출·UNKNOWN 경보·요청 SUCCESS를
     한 트랜잭션에서 저장. 응답이 깨졌거나 모르는 모델이면 판정 없이 FAILED (원천은 남음)
+    끝난 요청(RUNNING이 아님)은 바꾸지 않고 None (12 문서 7.2)
     """
     payload = raw_log.response_payload
     if not is_valid_response(payload):
@@ -356,6 +357,10 @@ def refine_inference(job, raw_log):
     finished_at = timezone.now()
     try:
         with transaction.atomic():
+            # 그 사이 끝난 요청은 건드리지 않게 잠그고 상태를 다시 봄 (12 문서 7.2)
+            current = InspectionJob.objects.select_for_update().get(id=job.id)
+            if current.status != JobStatus.RUNNING:
+                return None
             event = InferenceEvent.objects.create(
                 job=job,
                 ai_model=ai_model,
@@ -485,9 +490,14 @@ def fail_job(job, error_message):
     """
     요청 실패: FAILED, 오류 메시지, 완료 시각, 생성부터 완료까지 걸린 시간
     FAILED는 불량(NG)이 아니며 재검수 대기에도 들어가지 않음
+    끝난 요청(SUCCESS·FAILED)은 바꾸지 않음 (12 문서 7.2)
     """
     finished_at = timezone.now()
     with transaction.atomic():
+        # 그 사이 끝난 요청은 건드리지 않게 잠그고 상태를 다시 봄 (12 문서 7.2)
+        current = InspectionJob.objects.select_for_update().get(id=job.id)
+        if current.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+            return
         job.status = JobStatus.FAILED
         job.error_message = error_message
         job.finished_at = finished_at

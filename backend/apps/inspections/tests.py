@@ -1246,6 +1246,43 @@ class RefineInferenceTest(TestCase):
         self.assertIsNone(services.refine_inference(self.job, raw_log))
         self.assertEqual(InferenceEvent.objects.get(), first)
 
+    def test_finished_job_not_changed(self):
+        # 12 문서 7.2: DB에서 이미 끝난 요청은 메모리 객체가 RUNNING이어도 바꾸지 않음
+        with self.subTest(case="refine after stale FAILED"):
+            # 멈춘 요청 정리(PL-05)가 먼저 닫음
+            InspectionJob.objects.filter(pk=self.job.pk).update(
+                status=JobStatus.FAILED,
+                error_message="stale job (worker lost)",
+                finished_at=timezone.now(),
+            )
+            self.assertEqual(self.job.status, JobStatus.RUNNING)
+            self.assertIsNone(self.refine())
+            self.job.refresh_from_db()
+            self.assertEqual(self.job.status, JobStatus.FAILED)
+            self.assertEqual(self.job.error_message, "stale job (worker lost)")
+            self.assertFalse(InferenceEvent.objects.exists())
+        with self.subTest(case="fail_job after SUCCESS"):
+            # 다른 회차 요청: 정제가 먼저 SUCCESS로 닫음
+            scheduled_at = self.captured_at + timedelta(minutes=1)
+            job = InspectionJob.objects.create(
+                session=self.session,
+                device=self.camera,
+                request_key=uuid.uuid4(),
+                scheduled_at=scheduled_at,
+                frame_ref="frames/2026/12/10/101600.jpg",
+                captured_at=scheduled_at,
+                status=JobStatus.RUNNING,
+                started_at=scheduled_at,
+            )
+            InspectionJob.objects.filter(pk=job.pk).update(
+                status=JobStatus.SUCCESS, finished_at=timezone.now()
+            )
+            self.assertEqual(job.status, JobStatus.RUNNING)
+            services.fail_job(job, "FastAPI timeout x4")
+            job.refresh_from_db()
+            self.assertEqual(job.status, JobStatus.SUCCESS)
+            self.assertEqual(job.error_message, "")
+
 
 class ResponseContractTest(SimpleTestCase):
     """
