@@ -1,5 +1,6 @@
-from apps.accounts.models import UserRole
 from rest_framework.permissions import BasePermission
+
+from .models import UserRole
 
 
 class IsAdminRole(BasePermission):

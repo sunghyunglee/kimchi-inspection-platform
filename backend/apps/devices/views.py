@@ -1,7 +1,7 @@
 from datetime import timedelta
 
+from apps.accounts.permissions import IsAdminRole
 from apps.alerts.models import AlertType
-from apps.common.permissions import IsAdminRole
 from django.utils import timezone
 from django.views.generic import TemplateView
 from rest_framework import mixins, permissions, status, viewsets
