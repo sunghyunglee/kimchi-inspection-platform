@@ -36,7 +36,7 @@ class PredictResult:
 def call_predict(frame_path, form_fields):
     """
     FastAPI POST /predict/image 1회 호출 (12 문서 10.1)
-    응답을 받으면 상태 코드와 본문을 그대로, 타임아웃·연결 실패면 둘 다 None
+    응답을 받으면 상태 코드와 본문을 그대로, 타임아웃·연결 실패·그 밖의 요청 오류면 둘 다 None
     """
     if settings.AI_USE_MOCK:
         return mock_predict(form_fields)
@@ -54,6 +54,9 @@ def call_predict(frame_path, form_fields):
         return PredictResult(error="timeout")
     except requests.ConnectionError:
         return PredictResult(error="connection error")
+    except requests.RequestException:
+        # 본문을 받다 끊김 등 그 밖의 requests 예외도 응답 없음으로 돌려줌 (PL-02 재시도)
+        return PredictResult(error="request error")
 
     try:
         payload = response.json()

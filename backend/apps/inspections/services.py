@@ -430,6 +430,8 @@ def is_valid_detection(detection):
     class_id = detection["class_id"]
     return (
         is_integer(class_id)
+        # 대응표 밖 class_id는 class_name이 null이어도 통과시키지 않음 (12 문서 10.1)
+        and class_id in CLASS_NAMES
         and CLASS_NAMES.get(class_id) == detection["class_name"]
         and is_confidence(detection["box_confidence"])
         and is_bbox(detection["bbox"])
