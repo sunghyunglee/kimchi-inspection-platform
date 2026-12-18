@@ -779,10 +779,13 @@ class CreateInspectionJobTest(TestCase):
         with mock.patch.object(
             services, "next_round_start", return_value=self.at(10, 16)
         ):
-            result = services.create_inspection_job(now=self.now)
+            with self.assertLogs(services.logger, level="WARNING") as logs:
+                result = services.create_inspection_job(now=self.now)
         self.assertIsNone(result.job)
         self.assertEqual(result.skip_reason, "같은 회차 요청이 이미 있습니다.")
         self.assertEqual(InspectionJob.objects.count(), 1)
+        # 저장 오류를 조용히 넘기지 않고 경고 로그 1건
+        self.assertEqual(len(logs.records), 1)
 
     def test_open_gap_alert_resolved(self):
         # BR-07: 13:15 커넥터 재연결처럼 사진이 다시 들어오면 검사 공백 경보 해소

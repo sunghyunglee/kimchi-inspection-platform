@@ -210,11 +210,16 @@ def create_inspection_job(now=None):
         with transaction.atomic():
             camera.last_seen_at = now
             camera.save(update_fields=["last_seen_at", "updated_at"])
-            gap = Alert.objects.filter(
-                device=camera,
-                alert_type=AlertType.INSPECTION_GAP,
-                status=AlertStatus.OPEN,
-            ).first()
+            # 수동 해소(U-04)와 동시에 와도 한쪽만 해소하게 경보 행을 잠금
+            gap = (
+                Alert.objects.select_for_update()
+                .filter(
+                    device=camera,
+                    alert_type=AlertType.INSPECTION_GAP,
+                    status=AlertStatus.OPEN,
+                )
+                .first()
+            )
             if gap:
                 # BR-07: 사진 1장이 다시 들어오면 검사 공백 경보 자동 해소
                 # 공백 끝 = 그 사진 촬영 시각, 해소 시각 = 처리한 시각
@@ -241,8 +246,15 @@ def create_inspection_job(now=None):
             transaction.on_commit(lambda: broadcast_device_status(camera))
             if gap:
                 transaction.on_commit(lambda: broadcast_alert_resolved(gap))
-    except IntegrityError:
+    except IntegrityError as exc:
         # 같은 회차를 이미 만듦 (TC-05), 카메라 갱신도 함께 취소됨
+        logger.warning(
+            "요청 저장 오류를 같은 회차로 처리했습니다 (TC-05): "
+            "세션 %s, 회차 %s, 오류 %s",
+            session.id,
+            scheduled_at,
+            exc,
+        )
         return JobCreateResult(skip_reason="같은 회차 요청이 이미 있습니다.")
 
     return JobCreateResult(job=job)
@@ -294,8 +306,15 @@ def run_inference(job_id):
                 )
                 job.retry_count = attempt_no - 1
                 job.save(update_fields=["retry_count", "updated_at"])
-        except IntegrityError:
+        except IntegrityError as exc:
             # CK-08: 이미 기록된 시도
+            logger.warning(
+                "원천 저장 오류를 이미 기록된 시도로 처리했습니다 (CK-08): "
+                "요청 %s, 시도 %s, 오류 %s",
+                job.id,
+                attempt_no,
+                exc,
+            )
             return None
         if result.http_status == 200:
             return refine_inference(job, raw_log)
@@ -406,8 +425,15 @@ def refine_inference(job, raw_log):
             transaction.on_commit(lambda: broadcast_event_created(event))
             if alert:
                 transaction.on_commit(lambda: broadcast_alert_opened(alert))
-    except IntegrityError:
+    except IntegrityError as exc:
         # TC-06: 같은 요청의 결과가 이미 있음 (InferenceEvent.job_id UNIQUE)
+        logger.warning(
+            "결과 저장 오류를 이미 있는 결과로 처리했습니다 (TC-06): "
+            "요청 %s, 원천 %s, 오류 %s",
+            job.id,
+            raw_log.id,
+            exc,
+        )
         return None
     return event
 
