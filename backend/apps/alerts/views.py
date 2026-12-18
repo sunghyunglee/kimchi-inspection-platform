@@ -1,4 +1,4 @@
-from apps.common.permissions import IsAdminRole
+from apps.accounts.permissions import IsAdminRole
 from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
