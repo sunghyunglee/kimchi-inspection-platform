@@ -66,15 +66,16 @@ def predict_image(
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         return error_response(400, "image_too_large", "사진이 20MB보다 큽니다")
-    image = read_image(data)
-    if image is None:
-        return error_response(400, "invalid_image", "사진을 읽을 수 없습니다")
     try:
+        # 사진 읽기 · 추론 · 흐림 판단 중 예외는 모두 약속한 오류 본문으로 (설계 12 문서 10.1)
+        image = read_image(data)
+        if image is None:
+            return error_response(400, "invalid_image", "사진을 읽을 수 없습니다")
         detections = detect(model, image)
+        quality = frame_quality(data)
     except Exception:
         logger.exception("[PREDICT ERROR] request_key=%s", request_key)
         return error_response(500, "inference_error", "추론 중 오류가 났습니다")
-    quality = frame_quality(data)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
         "[PREDICT] request_key=%s device_code=%s detections=%d frame_quality=%s elapsed_ms=%d",
