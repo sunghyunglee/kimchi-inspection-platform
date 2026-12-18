@@ -158,6 +158,15 @@ class CallPredictTest(SimpleTestCase):
         self.assertEqual(result.error, "connection error")
 
     @mock.patch("apps.ai_gateway.services.requests.post")
+    def test_request_error_has_no_response(self, post):
+        # 본문을 받다 끊김 (Timeout·ConnectionError가 아닌 requests 예외)
+        post.side_effect = requests.exceptions.ChunkedEncodingError
+        result = call_predict(self.frame_path, self.fields)
+        self.assertIsNone(result.http_status)
+        self.assertIsNone(result.response_payload)
+        self.assertEqual(result.error, "request error")
+
+    @mock.patch("apps.ai_gateway.services.requests.post")
     def test_server_error_kept_as_is(self, post):
         body = {"error": "inference_error", "detail": "추론 오류"}
         post.return_value = self.response(500, body)

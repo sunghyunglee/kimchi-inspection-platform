@@ -1319,6 +1319,14 @@ class ResponseContractTest(SimpleTestCase):
                 payload = self.payload(detections=[{**self.BOX, **change}])
                 self.assertFalse(services.is_valid_response(payload))
 
+    def test_class_id_outside_table_with_null_name_rejected(self):
+        # 대응표 밖 class_id는 class_name이 None이어도 통과하지 못함
+        for class_id in (7, -1):
+            with self.subTest(class_id):
+                box = {**self.BOX, "class_id": class_id, "class_name": None}
+                payload = self.payload(detections=[box])
+                self.assertFalse(services.is_valid_response(payload))
+
     def test_broken_body_rejected(self):
         broken = {
             "frame_quality overlap": self.payload(frame_quality="overlap"),
