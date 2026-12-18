@@ -108,3 +108,13 @@ def test_inference_error_is_500(client, use_model):
     response = post(client, jpeg(sharp_photo()))
     assert response.status_code == 500
     assert response.json()["error"] == "inference_error"
+
+
+def test_error_outside_inference_is_500(client, use_model):
+    # 길고 가는 사진(1×1300)은 흐림 계산에서 예외가 남. 추론 밖 예외도 약속한 오류 본문으로 답함
+    use_model(FakeModel([]))
+    response = post(client, jpeg(np.zeros((1300, 1, 3), dtype=np.uint8)))
+    assert response.status_code == 500
+    body = response.json()
+    assert body["error"] == "inference_error"
+    assert body["detail"] == "추론 중 오류가 났습니다"
