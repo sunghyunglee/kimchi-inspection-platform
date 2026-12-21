@@ -19,6 +19,7 @@ function reasonsText(reasons) {
     return reasons.map(reasonText).join(", ");
 }
 
+// 근거 코드 1개 → 한국어 (모르는 코드는 그대로 보여 줌)
 function reasonText(code) {
     const [kind, ...rest] = code.split(":");
     if (kind === "foreign_object" && rest.length === 2) {

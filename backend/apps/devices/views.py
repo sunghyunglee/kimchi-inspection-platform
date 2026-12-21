@@ -1,3 +1,7 @@
+"""
+카메라 관리 화면(SCR-06)과 카메라 API (관리자 전용)
+"""
+
 from datetime import timedelta
 
 from apps.accounts.permissions import IsAdminRole

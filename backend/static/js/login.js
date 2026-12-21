@@ -1,4 +1,4 @@
-// SCR-01 로그인: 토큰 발급 → 브라우저에 저장 → 내 정보로 역할 확인 → 역할별 화면 이동
+// SCR-01-1 로그인: 토큰 발급 → 브라우저에 저장 → 내 정보로 역할 확인 → 역할별 화면 이동
 const loginForm = document.getElementById("loginForm");
 const loginMessage = document.getElementById("loginMessage");
 const loginButton = document.getElementById("loginButton");
@@ -15,7 +15,7 @@ async function submitLogin(event) {
     loginButton.disabled = true;
     showMessage(loginMessage, "");
     try {
-        // 토큰 발급은 apiFetch를 쓰지 않음: 남아 있던 옛 토큰이 헤더에 붙으면 401이 남
+        // 토큰 발급은 apiFetch를 쓰지 않음: 옛 토큰을 붙이지 않고, 틀린 비밀번호의 401이 재발급 · 로그아웃으로 넘어가지 않게 함
         const response = await fetch("/api/v1/accounts/token/", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -41,6 +41,7 @@ function saveToken(access, refresh) {
     localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
 }
 
+// 내 정보(API-18)의 역할로 이동: 관리자 = /dashboard/, 그 밖 = /inspection/
 async function redirectByRole() {
     const response = await apiFetch("/api/v1/accounts/me/");
     if (!response.ok) {

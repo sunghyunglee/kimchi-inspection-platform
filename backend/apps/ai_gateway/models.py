@@ -1,3 +1,7 @@
+"""
+AI 모델 목록(AIModel)과 AI 서버 호출 시도마다 남기는 원천 응답 로그(RawInferenceLog)
+"""
+
 from django.db import models
 
 

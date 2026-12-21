@@ -1,3 +1,9 @@
+"""
+경보 업무 로직: 경보 점검 · 멈춘 요청 정리(PL-05), 경보 수동 해소(U-04)
+판정불가 경보 생성 · 자동 해소와 검사 공백 자동 해소는 inspections/services.py에 있음
+(결과 · 재검수 · 요청 저장과 한 트랜잭션이라서)
+"""
+
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -26,8 +32,16 @@ class AlertResolveRejected(APIException):
     default_code = "alert_resolve_rejected"
 
 
+# ---------- 경보 점검 · 멈춘 요청 정리 (PL-05) ----------
+
+
 @dataclass
 class AlertCheckResult:
+    """
+    PL-05 1회 결과: 새로 연 경보(opened), FAILED로 닫은 멈춘 요청(stale_jobs),
+    경보 판단을 건너뛰었으면 그 이유(skip_reason)
+    """
+
     opened: list = field(default_factory=list)
     stale_jobs: list = field(default_factory=list)
     skip_reason: str = ""
@@ -60,12 +74,13 @@ def check_alerts(now=None):
 
 
 def active_camera(role):
+    """그 역할의 사용 중 카메라 (없으면 None)"""
     return Device.objects.filter(device_role=role, is_active=True).first()
 
 
 def check_inspection_gap(session, inspection, monitor, now):
     """
-    검사 공백 (BR-06): 배추가 흐르는데 공백 기준 시각부터 5분 넘게 검사 카메라 사진이 없음
+    검사 공백 (BR-06): 배추가 흐르는데 공백 기준 시각부터 5분 이상 검사 카메라 사진이 없음
     공백 기준 시각 = max(흐름 시작, 그 세션 마지막 요청 회차 + 검사 주기, 세션 시작,
     그 카메라의 마지막으로 해소된 검사 공백의 끝)
     카메라 수신 시각(last_seen_at)은 쓰지 않음: 사진 고르는 기준(next_round_start)과 같게
@@ -98,7 +113,7 @@ def check_inspection_gap(session, inspection, monitor, now):
 
 def check_monitor_camera(inspection, monitor, now):
     """
-    감시 카메라 점검 (BR-19): 검사 사진은 들어오는데 감시 카메라 움직임이 5분 넘게 없음
+    감시 카메라 점검 (BR-19): 검사 사진은 들어오는데 감시 카메라 움직임이 5분 이상 없음
     기준 시각 = max(마지막 움직임, 마지막 끊김 경보 해소). 둘 다 없으면(기록 없음) 판단하지 않음
     """
     window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
@@ -159,6 +174,9 @@ def fail_stale_jobs(now):
                 fail_job(job, "stale job (worker lost)")
                 failed.append(job)
     return failed
+
+
+# ---------- 경보 수동 해소 (U-04) ----------
 
 
 def resolve_alert(user, alert, resolve_note, now=None):

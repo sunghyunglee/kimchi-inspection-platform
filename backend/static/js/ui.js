@@ -9,6 +9,7 @@ function addCell(row, text = "") {
     return cell;
 }
 
+// 표 본문을 안내 글자 한 줄로 바꿈 (불러오는 중 · 없음 · 오류)
 function renderTableMessage(tbody, columns, text) {
     const row = document.createElement("tr");
     const cell = addCell(row, text);
@@ -21,6 +22,7 @@ function setText(id, text) {
     document.getElementById(id).textContent = text;
 }
 
+// 배지(span) 1개: class, 글자, data- 값
 function makeBadge(className, text, data) {
     const badge = document.createElement("span");
     badge.className = className;
@@ -29,6 +31,7 @@ function makeBadge(className, text, data) {
     return badge;
 }
 
+// 요청 중인 버튼을 끄고 글자를 바꿈 (끝나면 false와 원래 글자로 다시 부름)
 function setBusy(button, busy, label) {
     button.disabled = busy;
     button.textContent = label;

@@ -1,3 +1,8 @@
+"""
+관리자 사이트의 사용자 화면: 가입 승인(사용여부 체크)을 여기서 함
+최고관리자가 아니면 작업자 계정만 고칠 수 있고, 역할 · 권한 칸은 읽기만 됨. 계정 삭제는 막음
+"""
+
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 

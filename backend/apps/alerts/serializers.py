@@ -1,3 +1,7 @@
+"""
+경보 API의 응답 · 입력 모양: 경보 한 줄, 수동 해소 입력
+"""
+
 from rest_framework import serializers
 
 from .models import Alert

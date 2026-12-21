@@ -1,3 +1,7 @@
+"""
+검사 API의 입력 · 응답 모양: 세션, 검사 이력(목록 · 상세), 재검수, 판정 정정, 실시간 현황
+"""
+
 from apps.ai_gateway.serializers import InferenceAttemptSerializer
 from apps.alerts.serializers import AlertSerializer
 from apps.devices.models import Device
@@ -12,6 +16,8 @@ from .models import (
     JobStatus,
     ManualReview,
 )
+
+# ---------- 검사 세션 ----------
 
 
 class InspectionSessionSerializer(serializers.ModelSerializer):
@@ -50,6 +56,9 @@ class SessionStopSerializer(serializers.Serializer):
     """
 
     end_note = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+# ---------- 검사 이력 (목록 · 상세) ----------
 
 
 class InspectionHistoryQuerySerializer(serializers.Serializer):
@@ -131,6 +140,10 @@ class InspectionHistorySerializer(serializers.ModelSerializer):
 
 
 class DetectionResultSerializer(serializers.ModelSerializer):
+    """
+    이물 검출 한 줄 (검사 이력 상세의 detections)
+    """
+
     class Meta:
         model = DetectionResult
         fields = ["id", "class_id", "class_name", "box_confidence", "bbox"]
@@ -138,6 +151,10 @@ class DetectionResultSerializer(serializers.ModelSerializer):
 
 
 class ManualReviewSerializer(serializers.ModelSerializer):
+    """
+    육안 재검수 한 줄 (재검수 저장 응답, 검사 이력 상세의 review)
+    """
+
     reviewer_name = serializers.CharField(source="reviewer.full_name", read_only=True)
 
     class Meta:
@@ -155,6 +172,10 @@ class ManualReviewSerializer(serializers.ModelSerializer):
 
 
 class DecisionCorrectionSerializer(serializers.ModelSerializer):
+    """
+    판정 정정 한 줄 (정정 저장 응답, 검사 이력 상세의 corrections)
+    """
+
     corrected_by_name = serializers.CharField(
         source="corrected_by.full_name", read_only=True
     )
@@ -216,6 +237,9 @@ class InspectionDetailSerializer(InspectionHistorySerializer):
             "attempts",
         ]
         read_only_fields = fields
+
+
+# ---------- 재검수 · 판정 정정 목록 ----------
 
 
 class ReviewListQuerySerializer(serializers.Serializer):
@@ -303,6 +327,9 @@ class CorrectionListSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+# ---------- 재검수 · 판정 정정 입력 ----------
+
+
 class ReviewCreateSerializer(serializers.ModelSerializer):
     """
     U-03 육안 재검수 입력 (SCR-04-E05~E07): 판정불가(UNKNOWN) 결과에 재검수 판정 OK·NG, 비고
@@ -331,6 +358,9 @@ class CorrectionCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = DecisionCorrection
         fields = ["after_decision", "correction_reason"]
+
+
+# ---------- 실시간 현황 ----------
 
 
 class LiveCameraSerializer(serializers.ModelSerializer):

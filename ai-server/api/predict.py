@@ -16,7 +16,7 @@ logger = logging.getLogger("ai-server")
 
 router = APIRouter(tags=["predict"])
 
-# 사진 1장 크기 한도 (설계 12 문서 10.1, 넘으면 400 image_too_large)
+# 사진 1장 크기 한도 20MB (넘으면 400 image_too_large)
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 

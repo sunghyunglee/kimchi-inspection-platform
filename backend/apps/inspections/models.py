@@ -1,3 +1,9 @@
+"""
+검사 흐름 테이블 6개와 선택값
+세션(InspectionSession) → 요청(InspectionJob) → 결과(InferenceEvent) → 검출(DetectionResult)
+결과에 사람이 더하는 것: 육안 재검수(ManualReview, 결과당 1건), 판정 정정(DecisionCorrection, 여러 건)
+"""
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone

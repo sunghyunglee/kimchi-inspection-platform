@@ -1,3 +1,9 @@
+"""
+검사 업무 로직 (View · 관리 명령 · 라인 시뮬레이터가 여기 함수를 부름)
+검사 시작 · 종료, 요청 생성(PL-01), AI 호출 · 원천 저장(PL-02), 정제 · 판정(PL-03),
+검사 이력 조회, 재검수, 판정 정정, 실시간 현황 · 오늘 KPI
+"""
+
 import logging
 import math
 import time
@@ -50,6 +56,9 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+# ---------- 예외 ----------
+
+
 class SessionAlreadyRunning(Exception):
     """
     이미 가동 중인 세션이 있음 (CK-06). 화면에 기존 세션을 돌려주기 위해 세션을 담음
@@ -78,7 +87,11 @@ class CorrectionRejected(APIException):
     default_code = "correction_rejected"
 
 
+# ---------- 검사 시작 · 종료 (U-01 · U-02) ----------
+
+
 def get_running_session():
+    """가동 중인 세션 (없으면 None). 가동 중 세션은 동시에 1건뿐 (CK-06)"""
     return (
         InspectionSession.objects.select_related("started_by")
         .filter(status=SessionStatus.RUNNING)
@@ -125,6 +138,9 @@ def stop_session(user, end_note=""):
         )
         transaction.on_commit(lambda: broadcast_session_changed(session))
     return session
+
+
+# ---------- PL-01 요청 생성 ----------
 
 
 @dataclass
@@ -253,6 +269,9 @@ def create_inspection_job(now=None):
     return JobCreateResult(job=job)
 
 
+# ---------- PL-02 AI 호출 · 원천 저장 ----------
+
+
 def run_inference(job_id):
     """
     PL-02 AI 호출 · 원천 저장 (트랜잭션 밖에서 호출)
@@ -313,6 +332,8 @@ def run_inference(job_id):
     fail_job(job, f"FastAPI {summary}")
     return None
 
+
+# ---------- PL-03 정제: 응답 검사 · 판정 · 결과 저장 ----------
 
 # AI 응답 약속 (12 문서 10.1): AI 서버가 만드는 필수 필드
 # max_confidence·predicted_label은 백엔드가 계산 (AI가 보내도 원천에만 남고 쓰지 않음)
@@ -433,6 +454,7 @@ def is_valid_response(payload):
 
 
 def is_valid_detection(detection):
+    """검출 1건 검사: 필수 필드, 대응표의 class_id · class_name 짝, 신뢰도 0~1, bbox 모양"""
     if not isinstance(detection, dict) or not all(
         f in detection for f in DETECTION_FIELDS
     ):
@@ -491,6 +513,9 @@ def judge(detections, frame_quality, max_confidence):
     return Decision.OK, []
 
 
+# ---------- 요청 실패 처리 ----------
+
+
 def fail_job(job, error_message):
     """
     요청 실패: FAILED, 오류 메시지, 완료 시각, 생성부터 완료까지 걸린 시간
@@ -521,6 +546,9 @@ def fail_job(job, error_message):
 
 def ms_between(start, end):
     return round((end - start).total_seconds() * 1000)
+
+
+# ---------- 실시간 전송 (PL-04): 커밋 뒤에 보내는 메시지 모양 ----------
 
 
 def broadcast_device_status(device):
@@ -604,6 +632,9 @@ def broadcast_session_changed(session):
             "ended_at": session.ended_at,
         },
     )
+
+
+# ---------- 최종 판정 계산 · 검사 이력 조회 ----------
 
 
 def final_decision_fields(event):
@@ -694,6 +725,9 @@ def filter_inspection_history(queryset, filters):
     return queryset
 
 
+# ---------- 육안 재검수 (U-03) ----------
+
+
 def create_review(user, inference_event, review_decision, note=""):
     """
     U-03 육안 재검수 저장 + 같은 결과의 열린 판정불가 경보 자동 해소 (한 트랜잭션)
@@ -756,6 +790,9 @@ def broadcast_review_created(review):
             "reviewed_at": review.reviewed_at,
         },
     )
+
+
+# ---------- 판정 정정 (U-05) ----------
 
 
 def current_final_decision(event):
@@ -825,6 +862,9 @@ def broadcast_correction_created(correction):
             "corrected_at": correction.corrected_at,
         },
     )
+
+
+# ---------- 실시간 현황 · 오늘 KPI ----------
 
 
 def build_live_state(now=None):
