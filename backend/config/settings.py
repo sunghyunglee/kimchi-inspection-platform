@@ -167,6 +167,20 @@ MONITOR_CHECK_SEC = 10
 # 마감 집계 (PL-06). 같은 날짜 마감 잠금을 기다리는 최대 시간(초), 넘으면 409 (12 문서 9장)
 MART_LOCK_TIMEOUT_SEC = env.int("MART_LOCK_TIMEOUT_SEC", default=10)
 
+# Celery (12 문서 5.2): 검사 요청 1건(PL-02 · 03)을 Worker가 따로 실행. 작업 큐(broker)는 Redis
+# 로컬 Redis는 컨테이너 kimchi-redis (바깥 포트 6380). 작업 결과는 InspectionJob에 남기므로 Celery 결과 저장소는 안 씀
+CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6380/0")
+CELERY_TASK_IGNORE_RESULT = True
+# 작업을 끝낸 뒤에 큐에서 지움: Worker가 죽으면 작업이 큐로 돌아감 (두 번 실행은 PL-02 조건부 UPDATE가 막음)
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+# Worker 프로세스 하나가 미리 받아 두는 작업은 1개 (오래 걸리는 검사가 뒤 작업을 붙잡지 않게)
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+# 검사 1건 제한 시간(초). AI 호출 최악(시도 4번 + 쉼 1 · 2 · 4초)보다 길게
+# soft를 넘으면 요청을 FAILED "time limit"으로 닫고, 강제 제한을 넘으면 Worker가 작업을 끊음 (남은 요청은 STALE_JOB_MIN이 정리)
+CELERY_TASK_SOFT_TIME_LIMIT = 40
+CELERY_TASK_TIME_LIMIT = 45
+
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
