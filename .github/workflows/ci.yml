@@ -32,10 +32,32 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # 운영과 같은 PostgreSQL 16 (로캘 C.UTF-8). CI 안에서만 쓰는 계정 · 비밀번호
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: kimchi
+          POSTGRES_USER: kimchi
+          POSTGRES_PASSWORD: ci-only-db-password
+          POSTGRES_INITDB_ARGS: --locale=C.UTF-8
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       SECRET_KEY: ci-only-not-a-secret
       DEBUG: "False"
       AI_USE_MOCK: "True"
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: kimchi
+      DB_USER: kimchi
+      DB_PASSWORD: ci-only-db-password
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
