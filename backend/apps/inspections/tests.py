@@ -1,12 +1,14 @@
 import ast
+import json
 import shutil
 import tempfile
 import uuid
 from datetime import datetime, timedelta
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
 
+import requests
 from apps.accounts.models import User, UserRole
 from apps.ai_gateway.models import AIModel, RawInferenceLog
 from apps.ai_gateway.services import MOCK_RESPONSE, PredictResult
@@ -2798,6 +2800,43 @@ class AIServerContractTest(TestCase):
             ),
             ["kimchi-yolo11n-640-tmp1"],
         )
+
+    @mock.patch("apps.ai_gateway.services.requests.post")
+    def test_unstorable_response_fails_with_raw_log(self, post):
+        # R1-01: DB(jsonb)에 넣을 수 없는 값이 든 응답도 원천 1줄(글자)을 남기고
+        # 정제에서 invalid response로 FAILED. 검사(시뮬레이터)로 오류가 올라가지 않음
+        text = json.dumps(self.REAL_RESPONSE)
+        cases = {
+            "NaN": (text.replace("0.8703", "NaN"), None),
+            "NUL 글자": (text.replace('"ok"', '"ok\\u0000"'), None),
+            "짝 없는 서로게이트": (text.replace('"ok"', '"ok\\ud800"'), None),
+            "NUL 바이트": ("<html>\x00</html>", "<html>\\u0000</html>"),
+        }
+        for minute, (name, (body, stored)) in enumerate(cases.items(), start=1):
+            with self.subTest(name=name):
+                captured_at = self.job.captured_at + timedelta(minutes=minute)
+                job = InspectionJob.objects.create(
+                    session=self.session,
+                    device=self.camera,
+                    request_key=services.make_request_key(self.session.id, captured_at),
+                    scheduled_at=captured_at,
+                    frame_ref=self.job.frame_ref,
+                    captured_at=captured_at,
+                )
+                response = requests.Response()
+                response.status_code = 200
+                response.raw = BytesIO(body.encode())
+                response.encoding = "utf-8"
+                post.return_value = response
+                self.assertIsNone(services.run_inference(job.id))
+
+                raw_log = RawInferenceLog.objects.get(job=job)
+                self.assertEqual(raw_log.http_status, 200)
+                self.assertEqual(raw_log.response_payload, stored or body)
+                job.refresh_from_db()
+                self.assertEqual(job.status, JobStatus.FAILED)
+                self.assertEqual(job.error_message, "invalid response")
+        self.assertFalse(InferenceEvent.objects.exists())
 
 
 class ClassNamesMatchAIServerTest(SimpleTestCase):
