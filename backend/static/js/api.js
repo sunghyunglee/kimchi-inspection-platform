@@ -80,7 +80,19 @@ async function loadCurrentUser(requiredRole = null) {
         logout();
         return null;
     }
-    const response = await apiFetch("/api/v1/accounts/me/");
+    // 연결 실패 · 서버 오류(5xx)는 로그아웃하지 않고 화면 메시지 줄에 안내만 한다 (토큰은 그대로)
+    const pageMessage = document.getElementById("pageMessage");
+    let response;
+    try {
+        response = await apiFetch("/api/v1/accounts/me/");
+    } catch (error) {
+        showMessage(pageMessage, "서버에 연결하지 못했습니다.");
+        return null;
+    }
+    if (response.status >= 500) {
+        showMessage(pageMessage, `내 정보를 불러오지 못했습니다. (오류 ${response.status})`);
+        return null;
+    }
     if (!response.ok) {
         logout();
         return null;
