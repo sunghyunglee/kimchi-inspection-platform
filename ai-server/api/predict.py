@@ -8,6 +8,7 @@ import time
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse
+from logs import log_event
 from models import yolo_model
 from schemas.predict_schema import ErrorResponse, HealthResponse, PredictResponse
 from services.predict_service import detect, frame_quality, read_image
@@ -74,16 +75,25 @@ def predict_image(
         detections = detect(model, image)
         quality = frame_quality(data)
     except Exception:
-        logger.exception("[PREDICT ERROR] request_key=%s", request_key)
+        log_event(
+            logger,
+            "predict.error",
+            logging.ERROR,
+            exc_info=True,
+            request_key=request_key,
+            device_code=device_code,
+        )
         return error_response(500, "inference_error", "추론 중 오류가 났습니다")
     elapsed_ms = int((time.perf_counter() - started) * 1000)
-    logger.info(
-        "[PREDICT] request_key=%s device_code=%s detections=%d frame_quality=%s elapsed_ms=%d",
-        request_key,
-        device_code,
-        len(detections),
-        quality,
-        elapsed_ms,
+    # 요청마다 1줄: 받은 사진 읽기 · 추론 · 흐림 판단까지 걸린 시간 (응답의 elapsed_ms와 같은 값)
+    log_event(
+        logger,
+        "predict.done",
+        request_key=request_key,
+        device_code=device_code,
+        detect_count=len(detections),
+        frame_quality=quality,
+        duration_ms=elapsed_ms,
     )
     return {
         "model_key": yolo_model.MODEL_KEY,

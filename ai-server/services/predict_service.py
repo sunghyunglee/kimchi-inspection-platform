@@ -8,6 +8,7 @@ import threading
 
 import cv2
 import numpy as np
+from logs import log_event
 from models.yolo_model import CLASS_NAMES, IMGSZ, NMS_IOU, PREDICT_CONF
 
 logger = logging.getLogger("ai-server")
@@ -55,7 +56,13 @@ def detect(model, image):
         x2 = min(float(width), round(box[2], 1))
         y2 = min(float(height), round(box[3], 1))
         if class_id not in CLASS_NAMES or not (x1 < x2 and y1 < y2):
-            logger.warning("[PREDICT] 박스 버림 class_id=%s bbox=%s", class_id, box)
+            log_event(
+                logger,
+                "predict.box_dropped",
+                logging.WARNING,
+                class_id=class_id,
+                bbox=box,
+            )
             continue
         detections.append(
             {

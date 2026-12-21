@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from apps.ai_gateway.models import AIModel, RawInferenceLog
 from apps.ai_gateway.services import call_predict
 from apps.alerts.models import Alert, AlertStatus, AlertType
+from apps.common.logs import log_event
 from apps.common.realtime import broadcast
 from apps.devices.models import Device, DeviceRole
 from django.conf import settings
@@ -213,7 +214,12 @@ def create_inspection_job(now=None):
         device_role=DeviceRole.INSPECTION, is_active=True
     ).first()
     if camera is None:
-        logger.warning("사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)")
+        log_event(
+            logger,
+            "job.skipped",
+            logging.WARNING,
+            error="사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)",
+        )
         return JobCreateResult(skip_reason="사용 중인 검사 카메라가 없습니다.")
     frame = find_latest_frame(since=next_round_start(session), now=now)
     if frame is None:
@@ -264,8 +270,24 @@ def create_inspection_job(now=None):
                 transaction.on_commit(lambda: broadcast_alert_resolved(gap))
     except IntegrityError:
         # 같은 회차를 이미 만듦 (TC-05), 카메라 갱신도 함께 취소됨
+        log_event(
+            logger,
+            "job.duplicate",
+            logging.WARNING,
+            session_id=session.id,
+            scheduled_at=scheduled_at,
+            error="같은 회차 요청이 이미 있습니다 (TC-05)",
+        )
         return JobCreateResult(skip_reason="같은 회차 요청이 이미 있습니다.")
 
+    log_event(
+        logger,
+        "job.created",
+        job_id=job.id,
+        request_key=job.request_key,
+        scheduled_at=job.scheduled_at,
+        frame_ref=job.frame_ref,
+    )
     return JobCreateResult(job=job)
 
 
@@ -287,6 +309,14 @@ def run_inference(job_id):
     if not started:
         return None
     job = InspectionJob.objects.select_related("device").get(id=job_id)
+    # 대기 = 요청 생성부터 실행 시작까지 (동기 실행이면 거의 0, 비동기면 큐에서 기다린 시간)
+    log_event(
+        logger,
+        "job.started",
+        job_id=job.id,
+        request_key=job.request_key,
+        wait_ms=ms_between(job.created_at, now),
+    )
 
     frame_path = settings.MEDIA_ROOT / job.frame_ref
     if not frame_path.is_file():
@@ -305,6 +335,18 @@ def run_inference(job_id):
         requested_at = timezone.now()
         result = call_predict(frame_path, form_fields)
         received_at = timezone.now()
+        # AI 서버 호출 1번 = 1줄: 시도 번호, HTTP 상태 또는 오류, 보내고 받기까지 걸린 시간
+        log_event(
+            logger,
+            "ai.call",
+            logging.INFO if result.http_status == 200 else logging.WARNING,
+            job_id=job.id,
+            request_key=job.request_key,
+            attempt=attempt_no,
+            http_status=result.http_status,
+            error=result.error or None,
+            duration_ms=ms_between(requested_at, received_at),
+        )
         try:
             with transaction.atomic():
                 raw_log = RawInferenceLog.objects.create(
@@ -320,6 +362,15 @@ def run_inference(job_id):
                 job.save(update_fields=["retry_count", "updated_at"])
         except IntegrityError:
             # CK-08: 이미 기록된 시도
+            log_event(
+                logger,
+                "raw.duplicate",
+                logging.WARNING,
+                job_id=job.id,
+                request_key=job.request_key,
+                attempt=attempt_no,
+                error="이미 기록된 시도입니다 (CK-08)",
+            )
             return None
         if result.http_status == 200:
             return refine_inference(job, raw_log)
@@ -381,6 +432,7 @@ def refine_inference(job, raw_log):
         if d["box_confidence"] >= settings.DETECT_MIN_CONF
     ]
     finished_at = timezone.now()
+    save_started = time.perf_counter()
     try:
         with transaction.atomic():
             # 그 사이 끝난 요청은 건드리지 않게 잠그고 상태를 다시 봄 (12 문서 7.2)
@@ -434,7 +486,34 @@ def refine_inference(job, raw_log):
                 transaction.on_commit(lambda: broadcast_alert_opened(alert))
     except IntegrityError:
         # TC-06: 같은 요청의 결과가 이미 있음 (InferenceEvent.job_id UNIQUE)
+        log_event(
+            logger,
+            "result.duplicate",
+            logging.WARNING,
+            job_id=job.id,
+            request_key=job.request_key,
+            error="같은 요청의 결과가 이미 있습니다 (TC-06)",
+        )
         return None
+    # 저장 = 결과 · 검출 · 경보 · 요청 SUCCESS를 한 트랜잭션으로 커밋하기까지
+    log_event(
+        logger,
+        "result.saved",
+        job_id=job.id,
+        request_key=job.request_key,
+        event_id=event.id,
+        decision=decision,
+        detect_count=len(detections),
+        duration_ms=round((time.perf_counter() - save_started) * 1000),
+    )
+    log_event(
+        logger,
+        "job.done",
+        job_id=job.id,
+        request_key=job.request_key,
+        status=JobStatus.SUCCESS,
+        duration_ms=job.durations_ms["total"],
+    )
     return event
 
 
@@ -542,6 +621,16 @@ def fail_job(job, error_message):
             ]
         )
         transaction.on_commit(lambda: broadcast_job_failed(job))
+    log_event(
+        logger,
+        "job.failed",
+        logging.ERROR,
+        job_id=job.id,
+        request_key=job.request_key,
+        status=JobStatus.FAILED,
+        error=error_message,
+        duration_ms=job.durations_ms["total"],
+    )
 
 
 def ms_between(start, end):

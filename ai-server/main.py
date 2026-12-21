@@ -6,13 +6,17 @@ AI 서버 시작점: 앱을 만들고 주소(api/predict.py)를 연결한다
 import logging
 from contextlib import asynccontextmanager
 
+from logs import log_event, setup_logging
+
+# 로그 설정을 다른 import보다 먼저: 모델이 import 때 읽혀서(models/yolo_model.py) 그 로그도 같은 모양으로
+setup_logging()
+
 from api.predict import error_response
 from api.predict import router as predict_router
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from models import yolo_model
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ai-server")
 
 
@@ -20,14 +24,22 @@ logger = logging.getLogger("ai-server")
 async def lifespan(app):
     # 모델은 import 때 읽혀 있음. 여기서는 미리 추론 1회만 (첫 요청이 5초를 넘지 않게)
     if yolo_model.model is None:
-        logger.error("[MODEL] 모델 없음, /health 503: %s", yolo_model.MODEL_PATH)
+        log_event(
+            logger,
+            "model.missing",
+            logging.ERROR,
+            file=yolo_model.MODEL_PATH,
+            error="모델 없음, /health 503",
+        )
     else:
         warmup_ms = yolo_model.warm_up(yolo_model.model)
-        logger.info(
-            "[MODEL READY] model_key=%s file=%s warmup_ms=%d",
-            yolo_model.MODEL_KEY,
-            yolo_model.MODEL_PATH.name,
-            warmup_ms,
+        # 켤 때 미리 추론 1회에 걸린 시간
+        log_event(
+            logger,
+            "model.ready",
+            model_key=yolo_model.MODEL_KEY,
+            file=yolo_model.MODEL_PATH.name,
+            duration_ms=warmup_ms,
         )
     yield
 

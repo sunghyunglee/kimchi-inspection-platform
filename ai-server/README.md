@@ -43,7 +43,8 @@ python check_model.py 사진1.jpg 사진2.jpg
 uvicorn main:app --host 127.0.0.1 --port 8001
 ```
 
-- 켤 때 `[MODEL READY] model_key=... warmup_ms=...` 로그가 한 번 나옵니다.
+- 켤 때 `"event": "model.ready"` 로그가 한 줄 나옵니다 (model_key · file · duration_ms = 미리 추론 1회에 걸린 시간).
+- 이 서버의 로그는 모두 JSON 한 줄입니다 (모양은 `logs.py`, backend와 같은 칸). uvicorn 자체 로그는 원래 모양 그대로입니다.
 - 같은 PC에서만 받습니다 (127.0.0.1). 브라우저는 이 서버를 직접 부르지 않고, Django가 부릅니다.
 - Swagger: http://127.0.0.1:8001/docs
 
@@ -79,7 +80,7 @@ curl -s http://127.0.0.1:8001/predict/image \
 | 500 | `inference_error` | 추론 중 오류 |
 | 503 | `model_not_loaded` | 모델을 읽지 못함 |
 
-요청마다 `[PREDICT] request_key=... detections=... frame_quality=... elapsed_ms=...` 로그가 한 줄 나옵니다. request_key로 Django 쪽 검사 요청과 이어 볼 수 있습니다.
+요청마다 `"event": "predict.done"` 로그가 한 줄 나옵니다 (request_key · device_code · detect_count · frame_quality · duration_ms). duration_ms는 응답의 elapsed_ms와 같은 값이고, request_key로 Django 쪽 검사 요청 로그와 이어 볼 수 있습니다.
 
 ## 테스트
 

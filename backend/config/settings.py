@@ -1,3 +1,4 @@
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -185,4 +186,22 @@ SIMPLE_JWT = {
     "BLACKLIST_AFTER_ROTATION": False,
     "UPDATE_LAST_LOGIN": True,
     "AUTH_HEADER_TYPES": ("Bearer",),
+}
+
+# 로그 (12 문서 473행): 우리 앱(apps.*) 로그를 JSON 1줄로 터미널에 찍음. 로그 파일은 만들지 않음
+# 형식은 apps/common/logs.py 한 곳. Django · 다른 라이브러리 로그는 지금 모양 그대로
+# 테스트 중에는 찍지 않음 (로그 내용은 테스트가 assertLogs로 따로 확인)
+TESTING = sys.argv[1:2] == ["test"]
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"json": {"()": "apps.common.logs.JsonFormatter"}},
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "json",
+            "level": "CRITICAL" if TESTING else "INFO",
+        }
+    },
+    "loggers": {"apps": {"handlers": ["console"], "level": "INFO", "propagate": False}},
 }
