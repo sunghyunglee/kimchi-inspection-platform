@@ -160,15 +160,43 @@
         </div>
     </section>
 
-    <!-- SCR-05-E08 일별 통계 (Data Mart): 마감 집계 단계에서 연결 -->
+    <!-- SCR-05-E08 일별 통계 (Data Mart): 최근 7일 mart_daily (마감한 날만 줄이 있음) · 이물 종류별 검출 기간 합계 (PL-06) -->
     <section id="statsPanel" class="panel">
         <div class="panel-head">
             <h3>일별 통계 (Data Mart)</h3>
+            <span id="statsRange" class="muted panel-hint"></span>
         </div>
-        <p class="stat-placeholder muted">일별 통계는 마감 집계 단계에서 연결합니다.</p>
+        <div class="stats-body">
+            <div class="table-wrap">
+                <table id="dailyTable" class="data-table daily-table">
+                    <thead>
+                        <tr>
+                            <th>날짜</th>
+                            <th>검사</th>
+                            <th>AI OK / NG / UNKNOWN</th>
+                            <th>최종 OK / NG</th>
+                            <th>불량률 AI / 최종 (%)</th>
+                            <th>실패</th>
+                            <th>공백 (분)</th>
+                            <th>평균 AI (ms)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="dailyTableBody">
+                        <tr><td colspan="8" class="table-empty">불러오는 중…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="defect-box">
+                <p class="hourly-title muted">이물 종류별 검출 수 (기간 합계)</p>
+                <div id="defectBars" class="defect-bars">
+                    <p class="muted">불러오는 중…</p>
+                </div>
+            </div>
+        </div>
+        <p class="muted table-note">마감한 날만 줄이 생깁니다 · 다시 마감하면 그날 줄을 새 값으로 바꿉니다</p>
     </section>
 
-    <!-- SCR-05-E09 마감 조건 (지금은 실시간 현황 값으로 확인만) · SCR-05-E10 종료 보고 · 마감 버튼 (늘 꺼짐) -->
+    <!-- SCR-05-E09 마감 조건 (마감 조건 확인 API) · SCR-05-E10 종료 보고 · 마감 버튼 (조건이 모두 맞을 때만 켜짐, 한 번 더 확인 뒤 마감) -->
     <section id="closePanel" class="panel">
         <div class="panel-head">
             <h3>종료 보고 · 일일 마감</h3>
@@ -177,12 +205,23 @@
         <ul id="closeChecks" class="check-list close-checks">
             <li class="muted">불러오는 중…</li>
         </ul>
-        <p class="muted table-note">확인용 · 마감 판단은 집계 단계의 마감 조건 확인으로</p>
-        <p id="endReportNote" class="muted table-note">종료 보고는 마감 집계 단계에서 보여 줍니다</p>
+        <h4>종료 보고</h4>
+        <ul id="endReports" class="correction-list end-reports">
+            <li class="muted">불러오는 중…</li>
+        </ul>
+        <p id="lastClose" class="muted table-note"></p>
         <div class="close-actions">
-            <button type="button" id="closeButton" class="btn-primary" disabled title="일 마감은 집계 단계에서 연결합니다">마감</button>
-            <p class="muted">마감은 집계 단계에서 연결합니다</p>
+            <button type="button" id="closeButton" class="btn-primary" disabled>마감</button>
+            <p id="closeHint" class="muted">조건이 모두 맞아야 켜집니다</p>
         </div>
+        <div id="closeConfirm" class="close-confirm" hidden>
+            <p id="closeConfirmText"></p>
+            <div class="close-actions">
+                <button type="button" id="closeYes" class="btn-primary">마감 실행</button>
+                <button type="button" id="closeNo" class="btn-ghost">취소</button>
+            </div>
+        </div>
+        <p id="closeMessage" class="form-message" role="status"></p>
     </section>
 </div>
 {% endblock %}
