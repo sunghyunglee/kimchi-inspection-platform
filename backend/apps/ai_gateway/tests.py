@@ -1,6 +1,8 @@
+import json
 import shutil
 import tempfile
 import uuid
+from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
@@ -118,6 +120,14 @@ class CallPredictTest(SimpleTestCase):
         res.json.return_value = body
         return res
 
+    def raw_response(self, status_code, content):
+        # 본문 바이트를 실제로 읽는 requests 응답 (json() · text가 진짜로 동작)
+        res = requests.Response()
+        res.status_code = status_code
+        res.raw = BytesIO(content)
+        res.encoding = "utf-8"
+        return res
+
     @override_settings(AI_USE_MOCK=True, AI_MOCK_SCHEDULE="")
     @mock.patch("apps.ai_gateway.services.requests.post")
     def test_mock_returns_fixed_response(self, post):
@@ -183,6 +193,52 @@ class CallPredictTest(SimpleTestCase):
         result = call_predict(self.frame_path, self.fields)
         self.assertEqual(result.http_status, 502)
         self.assertEqual(result.response_payload, "Bad Gateway")
+
+    @mock.patch("apps.ai_gateway.services.requests.post")
+    def test_non_standard_numbers_kept_as_text(self, post):
+        # R1-01: NaN · Infinity · 무한대가 되는 수는 DB(jsonb)에 못 넣으므로 본문을 글자로 남김
+        for number in ("NaN", "Infinity", "-Infinity", "1e400"):
+            with self.subTest(number=number):
+                body = (
+                    f'{{"model_key": "mock", "detections": [], "elapsed_ms": {number}}}'
+                )
+                post.return_value = self.raw_response(200, body.encode())
+                result = call_predict(self.frame_path, self.fields)
+                self.assertEqual(result.http_status, 200)
+                self.assertEqual(result.response_payload, body)
+                self.assertEqual(result.error, "")
+
+    @mock.patch("apps.ai_gateway.services.requests.post")
+    def test_unstorable_text_kept_as_text(self, post):
+        # R1-01: 글자(키 포함) 속 NUL · 짝 없는 서로게이트도 본문을 글자로 남김
+        bodies = (
+            '{"model_key": "mock\\u0000", "detections": []}',
+            '{"model_key": "mock\\ud800", "detections": []}',
+            '{"model_key": "mock", "detections": [], "\\udc00": 1}',
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                post.return_value = self.raw_response(200, body.encode())
+                result = call_predict(self.frame_path, self.fields)
+                self.assertEqual(result.response_payload, body)
+        # JSON이 아닌 본문 속 NUL 바이트는 \u0000 여섯 글자로 바꿔 남김
+        post.return_value = self.raw_response(502, b"<html>\x00Bad Gateway</html>")
+        result = call_predict(self.frame_path, self.fields)
+        self.assertEqual(result.response_payload, "<html>\\u0000Bad Gateway</html>")
+        self.assertEqual(result.error, "HTTP 502")
+
+    @mock.patch("apps.ai_gateway.services.requests.post")
+    def test_storable_json_parsed_as_before(self, post):
+        # 한글 · 짝이 맞는 서로게이트(이모지) · 큰 유한수는 지금처럼 JSON으로 읽음
+        body = {
+            "model_key": "mock",
+            "detections": [],
+            "detail": "사진 \U0001f600",
+            "elapsed_ms": 1e308,
+        }
+        post.return_value = self.raw_response(200, json.dumps(body).encode())
+        result = call_predict(self.frame_path, self.fields)
+        self.assertEqual(result.response_payload, body)
 
 
 @override_settings(AI_USE_MOCK=True)

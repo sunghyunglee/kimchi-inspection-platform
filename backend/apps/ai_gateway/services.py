@@ -4,6 +4,8 @@ AI 서버(FastAPI) 호출 1회와 개발용 Mock 응답
 """
 
 import copy
+import math
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -29,6 +31,8 @@ MOCK_BOX = {
     "class_name": "plastic_stone_metal",
     "bbox": [120, 80, 220, 160],
 }
+# DB가 글자에 넣지 못하는 문자: NUL과 짝 없는 서로게이트 (PostgreSQL jsonb · text가 거절)
+UNSTORABLE_CHARS = re.compile("[\x00\ud800-\udfff]")
 
 
 @dataclass
@@ -69,14 +73,51 @@ def call_predict(frame_path, form_fields):
         return PredictResult(error="request error")
 
     try:
-        payload = response.json()
+        payload = read_json(response)
     except ValueError:
-        # JSON이 아닌 본문도 원천에 그대로 남김
-        payload = response.text
+        # JSON이 아닌 본문, DB에 넣을 수 없는 값이 든 JSON도 원천에 글자로 남김 (R1-01)
+        # 글자 속 NUL은 DB가 받지 못하므로 \u0000 여섯 글자로 바꿈
+        payload = response.text.replace("\x00", "\\u0000")
     error = "" if response.status_code == 200 else f"HTTP {response.status_code}"
     return PredictResult(
         http_status=response.status_code, response_payload=payload, error=error
     )
+
+
+def read_json(response):
+    """
+    응답 본문을 JSON으로 읽음. DB(PostgreSQL jsonb)에 넣을 수 없는 값이 있으면 ValueError (R1-01)
+    - NaN · Infinity · -Infinity, 너무 커서 무한대가 되는 수 (1e400 등)
+    - 글자(객체 키 포함) 속 NUL(\\u0000) · 짝 없는 서로게이트(\\ud800 등)
+    """
+    payload = response.json(parse_constant=reject_constant, parse_float=finite_float)
+    if any(UNSTORABLE_CHARS.search(text) for text in iter_texts(payload)):
+        raise ValueError("NUL or lone surrogate")
+    return payload
+
+
+def reject_constant(name):
+    raise ValueError(f"non-standard number: {name}")
+
+
+def finite_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number too large: {text}")
+    return value
+
+
+def iter_texts(value):
+    """JSON 값 속 모든 글자 (객체 키 포함)"""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from iter_texts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from iter_texts(item)
 
 
 def mock_predict(form_fields):
