@@ -3122,3 +3122,140 @@ class RejudgeCommandTest(TestCase):
         other.refresh_from_db()
         self.assertEqual((other.decision, other.rule_version), ("NG", "R1.0"))
         self.assertEqual(self.decisions()[self.ng1.job_id], Decision.UNKNOWN)
+
+
+class PipelineLogTest(TestCase):
+    """
+    로그 공통 형식 (12 문서 473행): 지금 동기 흐름의 로그 자리, 저장 충돌 경고
+    같은 요청의 줄은 같은 request_key를 가짐 (AI 서버 로그와 이어 찾는 값)
+    """
+
+    fixtures = ["mock_model"]
+
+    @classmethod
+    def setUpTestData(cls):
+        worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.session = InspectionSession.objects.create(
+            started_by=worker,
+            started_at=timezone.make_aware(datetime(2026, 12, 10, 8, 0)),
+        )
+
+    def setUp(self):
+        media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, media)
+        override = override_settings(
+            MEDIA_ROOT=media,
+            FRAME_DIR=media / "frames",
+            AI_USE_MOCK=True,
+            AI_MOCK_SCHEDULE="",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        day_dir = media / "frames" / "2026" / "12" / "10"
+        day_dir.mkdir(parents=True)
+        (day_dir / "101600.jpg").write_bytes(b"jpg")
+        self.now = timezone.make_aware(datetime(2026, 12, 10, 10, 16, 5))
+
+    def create_job(self):
+        return services.create_inspection_job(now=self.now).job
+
+    def test_success_flow_lines(self):
+        with self.assertLogs("apps.inspections.services", "INFO") as logs:
+            job = self.create_job()
+            services.run_inference(job.id)
+        records = logs.records
+        self.assertEqual(
+            [r.event for r in records],
+            ["job.created", "job.started", "ai.call", "result.saved", "job.done"],
+        )
+        self.assertEqual({r.fields["request_key"] for r in records}, {job.request_key})
+        self.assertEqual({r.fields["job_id"] for r in records}, {job.id})
+        self.assertTrue(all(r.levelname == "INFO" for r in records))
+        call = records[2].fields
+        self.assertEqual((call["attempt"], call["http_status"]), (1, 200))
+        self.assertNotIn("error", call)
+        saved, done = records[3].fields, records[4].fields
+        self.assertEqual((saved["decision"], saved["detect_count"]), (Decision.OK, 0))
+        job.refresh_from_db()
+        self.assertEqual(done["status"], JobStatus.SUCCESS)
+        self.assertEqual(done["duration_ms"], job.durations_ms["total"])
+
+    @mock.patch("apps.inspections.services.time.sleep")
+    @mock.patch("apps.inspections.services.call_predict", return_value=TIMEOUT)
+    def test_failed_flow_lines(self, call_predict, sleep):
+        job = self.create_job()
+        with self.assertLogs("apps.inspections.services", "INFO") as logs:
+            services.run_inference(job.id)
+        self.assertEqual(
+            [(r.event, r.levelname) for r in logs.records],
+            [("job.started", "INFO")]
+            + [("ai.call", "WARNING")] * 4
+            + [("job.failed", "ERROR")],
+        )
+        self.assertEqual([r.fields["attempt"] for r in logs.records[1:5]], [1, 2, 3, 4])
+        self.assertEqual(logs.records[1].fields["error"], "timeout")
+        failed = logs.records[-1].fields
+        self.assertEqual(failed["status"], JobStatus.FAILED)
+        self.assertEqual(failed["error"], "FastAPI timeout x4")
+
+    def test_no_camera_warns(self):
+        Device.objects.filter(pk=self.camera.pk).update(is_active=False)
+        with self.assertLogs("apps.inspections.services", "WARNING") as logs:
+            self.assertIsNone(self.create_job())
+        [record] = logs.records
+        self.assertEqual(record.event, "job.skipped")
+        self.assertEqual(
+            record.fields["error"], "사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)"
+        )
+
+    def test_save_conflicts_warn(self):
+        # 8번에서 미룬 저장 충돌 3곳: 동작은 그대로(조용히 건너뜀) 두고 경고 1줄만 더함
+        job = self.create_job()
+        with self.subTest(case="TC-05 같은 회차"):
+            with mock.patch.object(
+                services, "next_round_start", return_value=job.scheduled_at
+            ), self.assertLogs("apps.inspections.services", "WARNING") as logs:
+                self.assertIsNone(self.create_job())
+            [record] = logs.records
+            self.assertEqual(record.event, "job.duplicate")
+            self.assertEqual(record.fields["scheduled_at"], job.scheduled_at)
+        with self.subTest(case="CK-08 같은 시도"):
+            # 다른 실행이 같은 시도 번호의 원천을 먼저 저장한 경우
+            RawInferenceLog.objects.create(
+                job=job,
+                attempt_no=1,
+                request_payload={},
+                response_payload=MOCK_RESPONSE,
+                http_status=200,
+                requested_at=self.now,
+                received_at=self.now,
+            )
+            with self.assertLogs("apps.inspections.services", "WARNING") as logs:
+                self.assertIsNone(services.run_inference(job.id))
+            [record] = logs.records
+            self.assertEqual(record.event, "raw.duplicate")
+            self.assertEqual(record.fields["attempt"], 1)
+        with self.subTest(case="TC-06 같은 결과"):
+            # 정제가 끝난 뒤 요청이 다시 RUNNING으로 보이는 경우 (결과는 요청당 1건)
+            raw_log = RawInferenceLog.objects.get(job=job)
+            self.assertIsNotNone(services.refine_inference(job, raw_log))
+            InspectionJob.objects.filter(pk=job.pk).update(status=JobStatus.RUNNING)
+            with self.assertLogs("apps.inspections.services", "WARNING") as logs:
+                self.assertIsNone(services.refine_inference(job, raw_log))
+            [record] = logs.records
+            self.assertEqual(record.event, "result.duplicate")
+            self.assertEqual(InferenceEvent.objects.filter(job=job).count(), 1)
+        with self.subTest(case="끝난 요청은 실패 줄 없음"):
+            # 늦게 온 실패 처리(멈춘 요청 정리 등)는 끝난 요청을 바꾸지 않으므로 로그도 없음
+            InspectionJob.objects.filter(pk=job.pk).update(status=JobStatus.SUCCESS)
+            with self.assertNoLogs("apps.inspections.services", "INFO"):
+                services.fail_job(job, "stale job (worker lost)")

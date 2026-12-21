@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+from logs import log_event
 
 logger = logging.getLogger("ai-server")
 
@@ -43,13 +44,26 @@ def load_model():
     파일이 없거나 번호가 다르면 None (서버는 켜지고 /health가 503)
     """
     if not MODEL_PATH.is_file():
-        logger.error("[MODEL] 가중치 파일 없음: %s", MODEL_PATH)
+        log_event(
+            logger,
+            "model.load_failed",
+            logging.ERROR,
+            file=MODEL_PATH,
+            error="가중치 파일 없음",
+        )
         return None
     from ultralytics import YOLO  # torch까지 불러오므로 파일이 있을 때만
 
     loaded = YOLO(str(MODEL_PATH))
     if sorted(loaded.names) != sorted(CLASS_NAMES):
-        logger.error("[MODEL] Class 번호가 0~6이 아님: %s", sorted(loaded.names))
+        log_event(
+            logger,
+            "model.load_failed",
+            logging.ERROR,
+            file=MODEL_PATH,
+            class_ids=sorted(loaded.names),
+            error="Class 번호가 0~6이 아님",
+        )
         return None
     return loaded
 
