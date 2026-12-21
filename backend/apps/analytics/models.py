@@ -1,6 +1,6 @@
 """
 일별 통계(Data Mart) 테이블 3개: 집계 실행 이력, 일별 검사 통계, 이물 종류별 일별 통계
-지금은 테이블만 있고, 집계를 실행하는 코드는 마감 집계 단계(PL-06)에서 만듦
+관리자가 일일 마감(PL-06, services.close_day)을 할 때 채움
 """
 
 from django.conf import settings

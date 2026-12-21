@@ -163,6 +163,9 @@ STALE_JOB_MIN = 2
 INSPECTION_JOB_OFFSET_SEC = 5
 MONITOR_CHECK_SEC = 10
 
+# 마감 집계 (PL-06). 같은 날짜 마감 잠금을 기다리는 최대 시간(초), 넘으면 409 (12 문서 9장)
+MART_LOCK_TIMEOUT_SEC = env.int("MART_LOCK_TIMEOUT_SEC", default=10)
+
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
