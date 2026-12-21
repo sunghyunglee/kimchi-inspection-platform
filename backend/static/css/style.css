@@ -353,10 +353,28 @@ a.kpi-cell:hover, a.kpi-cell:focus-visible { border-color: var(--primary-hover);
 .attempt-error { overflow-wrap: anywhere; }
 .more-link { display: inline-block; margin-top: 8px; font-size: 12px; }
 .attempt-box .more-link { margin-top: 0; }
-.stat-placeholder { display: grid; place-items: center; min-height: 140px; margin: 0; border: 1px dashed var(--border); border-radius: 8px; text-align: center; }
+.stats-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); gap: 16px; align-items: start; }
+.daily-table th { white-space: normal; } /* 칸 이름은 줄바꿈 허용 (반 폭에서도 표가 넘치지 않게) */
+.judge-cell { display: flex; align-items: center; gap: 8px; }
+.judge-track { flex: none; width: 72px; }
+.day-bar { display: flex; min-width: 2px; height: 10px; border-radius: 2px; overflow: hidden; } /* AI OK · UNKNOWN · NG 누적 가로 막대 (색은 시간대별 막대와 같음) */
+.defect-box { padding: 10px 12px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.defect-bars { display: grid; gap: 8px; }
+.defect-bars > p { margin: 0; }
+.defect-line { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 4px 8px; font-size: 12px; } /* 윗줄 종류 · 수, 아랫줄 막대 */
+.defect-name { overflow-wrap: anywhere; }
+.defect-track { grid-column: 1 / -1; height: 8px; background: var(--bg); border-radius: 2px; overflow: hidden; }
+.defect-fill { display: block; min-width: 2px; height: 100%; background: var(--orange); }
+.end-reports li { display: grid; gap: 2px; }
 .close-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
-.close-actions .btn-primary, .close-actions .btn-primary:hover { margin-top: 0; padding: 9px 24px; background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 늘 꺼짐: 눌리지 않는 모양 */
+.close-actions .btn-primary { margin-top: 0; padding: 9px 24px; }
+.close-actions .btn-primary:disabled, .close-actions .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 조건이 안 맞음 · 확인 중: 눌리지 않는 모양 */
+.close-actions .btn-ghost { padding: 9px 16px; }
 .close-actions p { margin: 0; font-size: 12px; }
+.close-confirm { margin-top: 12px; padding: 10px 12px; background: var(--card); border: 1px solid var(--primary-hover); border-radius: 8px; }
+.close-confirm > p { margin: 0; font-size: 13px; }
+.close-confirm .close-actions { margin-top: 10px; }
+#closeMessage { margin-top: 8px; }
 
 @media (max-width: 860px) {
     .auth { grid-template-columns: 1fr; margin: 16px; }
@@ -379,6 +397,7 @@ a.kpi-cell:hover, a.kpi-cell:focus-visible { border-color: var(--primary-hover);
 
 @media (max-width: 1299px) {
     .dashboard-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "camera alerts" "kpi alerts" "review failure" "stats close"; }
+    .stats-body { grid-template-columns: minmax(0, 1fr); } /* 일별 통계 칸이 반 폭: 이물 막대를 표 아래로 */
 }
 
 @media (max-width: 1100px) {

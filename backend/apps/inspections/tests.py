@@ -448,6 +448,7 @@ class PageShellTest(TestCase):
 
     def test_dashboard_page(self):
         # SCR-05 관리자 대시보드: 값은 dashboard.js가 실시간 현황 · 재검수 · 정정 · 실패 목록 API로 채움
+        # (마감 조건 · 종료 보고 · 일별 통계는 마감 조건 확인 · 일별 통계 API, [마감]은 일일 마감 API)
         # 역할 확인은 dashboard.js의 loadCurrentUser("ADMIN") (작업자는 /inspection/ 으로), 실제 권한 검사는 API
         response = self.client.get(reverse("dashboard-page"))
         self.assertEqual(response.status_code, 200)
@@ -474,6 +475,15 @@ class PageShellTest(TestCase):
             "attemptEmpty",
             "closeChecks",
             "closeButton",
+            "endReports",
+            "lastClose",
+            "closeConfirm",
+            "closeYes",
+            "closeNo",
+            "closeMessage",
+            "statsRange",
+            "dailyTableBody",
+            "defectBars",
         ]:
             self.assertContains(response, f'id="{element_id}"')
         # 관리자 탭 3개: 대시보드(열린 경보 수) · 카메라 관리 · 작업자 화면
@@ -487,11 +497,15 @@ class PageShellTest(TestCase):
         self.assertContains(
             response, '<a class="tab" href="/inspection/">작업자 화면 ↗</a>'
         )
-        # 마감은 집계 단계에서 연결: [마감]은 늘 꺼짐
+        # [마감]은 꺼진 채 시작 (마감 조건 3개가 모두 맞으면 dashboard.js가 켬), 한 번 더 확인하는 칸은 숨김
         self.assertContains(
             response,
-            '<button type="button" id="closeButton" class="btn-primary" disabled',
+            '<button type="button" id="closeButton" class="btn-primary" disabled>',
         )
+        self.assertContains(
+            response, '<div id="closeConfirm" class="close-confirm" hidden>'
+        )
+        self.assertNotContains(response, "집계 단계에서 연결")
         content = response.content.decode()
         self.assertLess(
             content.index("js/judgment.js"), content.index("js/dashboard.js")

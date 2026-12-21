@@ -1,7 +1,7 @@
 // SCR-05 관리자 대시보드 (/dashboard/)
 // API 4개(실시간 현황 · 오늘 재검수 · 오늘 정정 · 오늘 실패 요청)를 10초마다 함께 부르고, [새로고침]도 같은 함수 (결정 ②)
-// 고른 실패 줄만 상세(시도 기록)를 따로 부름. 쓰기 요청은 경보 수동 해소 하나
-// 마감 조건 확인 · 마감 · 일별 통계 API는 마감 집계 단계에서 연결 (결정 ⑪). 사용자 값과 API 값은 textContent로만 넣는다
+// 고른 실패 줄만 상세(시도 기록)를 따로 부름. 쓰기 요청은 경보 수동 해소 · 일일 마감
+// 마감 조건 확인은 실시간 현황을 그릴 때마다, 일별 통계는 처음 · 마감 뒤에 따로 부름 (PL-06). 사용자 값과 API 값은 textContent로만 넣는다
 
 const REFRESH_SEC = 10; // SCR-02 실시간과 같은 간격
 const LOAD_FAILED = "불러오지 못했습니다 · 10초 뒤 다시 시도합니다";
@@ -896,46 +896,309 @@ function durationText(requestedAt, receivedAt) {
     return `${((new Date(receivedAt) - new Date(requestedAt)) / 1000).toFixed(1)}초`;
 }
 
-// ---------- E09 마감 조건 · E10 마감 버튼 (결정 ⑪) ----------
+// ---------- E09 마감 조건 · E10 종료 보고 · 마감 버튼 · E08 일별 통계 (PL-06) ----------
 
-// 지금은 live 값으로 확인만 (BR-25 세 조건). 마감 판단은 집계 단계의 마감 조건 확인 API로, [마감]은 늘 꺼짐
-function renderCloseChecks(live, openAlerts) {
-    setText("closeDate", `${live.kpi.date} 기준`);
-    const unknownCount = openAlerts.filter((alert) => alert.alert_type === "UNKNOWN").length;
-    const waiting = live.kpi.review_waiting;
-    const checks = [
-        {
-            key: "session",
-            name: "가동 중 세션 없음",
-            ok: !live.session,
-            value: live.session ? `세션 #${live.session.id} 가동 중` : "없음",
-        },
-        {
-            key: "alerts",
-            name: "열린 경보 0건",
-            ok: openAlerts.length === 0,
-            value: unknownCount
-                ? `${openAlerts.length}건 (판정불가 ${unknownCount} 포함)`
-                : `${openAlerts.length}건`,
-        },
-        { key: "reviews", name: "재검수 대기 0건", ok: waiting === 0, value: `${waiting}건` },
-    ];
-    closeChecks.replaceChildren(
-        ...checks.map((check) => {
+// 마감 조건은 마감 조건 확인 API로 (BR-25 세 조건, 날짜 = 실시간 현황의 오늘). [마감]은 세 조건이 모두 맞을 때만 켜짐
+function renderCloseChecks(live) {
+    closeDay = live.kpi.date;
+    setText("closeDate", `${closeDay} 기준`);
+    loadCloseCheck();
+}
+
+const CLOSE_CHECK_TEXT = {
+    session: "가동 중 세션 없음",
+    alerts: "열린 경보 0건",
+    reviews: "재검수 대기 0건",
+};
+const DAILY_COLUMNS = 8;
+
+const closeButton = document.getElementById("closeButton");
+const closeHint = document.getElementById("closeHint");
+const closeConfirm = document.getElementById("closeConfirm");
+const closeYes = document.getElementById("closeYes");
+const closeNo = document.getElementById("closeNo");
+const closeMessage = document.getElementById("closeMessage");
+const endReports = document.getElementById("endReports");
+const dailyTableBody = document.getElementById("dailyTableBody");
+const defectBars = document.getElementById("defectBars");
+
+let closeDay = null; // 마감할 날짜 = 실시간 현황의 오늘 (한국 시간)
+let closeCheckSeq = 0; // 마감 조건 확인 요청 번호 (늦게 온 응답은 버림)
+let closeCheckShown = false; // 마감 조건을 한 번이라도 그렸는지
+let canClose = false; // 마지막으로 받은 마감 조건 3개가 모두 맞음
+let closing = false; // 마감 요청 중 (그동안 마감 조건 확인은 건너뜀)
+let dailyKey; // 그린 일별 통계의 「날짜 · 마지막 마감」 (바뀌면 다시 부름: 처음 · 마감 뒤 · 다른 창의 마감 · 자정)
+let dailyLoading = false;
+let dailyShown = false;
+
+// GET /api/v1/statistics/close-check/?date= : 조건 3개 · 종료 보고 · 마지막 마감 (BR-25, ③ 재검수 대기만 그날)
+async function loadCloseCheck() {
+    if (closing) {
+        return; // 마감이 끝나면 다시 부름
+    }
+    const seq = ++closeCheckSeq;
+    let data;
+    try {
+        data = await loadJson(`/api/v1/statistics/close-check/?date=${closeDay}`);
+    } catch (error) {
+        if (seq === closeCheckSeq && !closeCheckShown) {
+            showCloseCheckError();
+        }
+        return;
+    }
+    if (seq !== closeCheckSeq) {
+        return;
+    }
+    renderCloseCheck(data);
+}
+
+function renderCloseCheck(data) {
+    closeCheckShown = true;
+    canClose = data.can_close;
+    closeChecks.replaceChildren(...data.checks.map(closeCheckItem));
+    renderEndReports(data.end_reports);
+    renderLastClose(data.last_close);
+    updateCloseButton();
+    const key = `${data.date} ${data.last_close ? data.last_close.snapshot_id : "-"}`;
+    if (key !== dailyKey && !dailyLoading) {
+        loadDaily(key);
+    }
+}
+
+// 처음부터 못 받으면 조건 칸에 안내, [마감]은 꺼짐 (한 번 그린 뒤 실패면 앞 화면을 그대로 둠, 서버가 마감 때 다시 확인)
+// 일별 통계는 따로 한 번 부름 (마감 조건을 받으면 그때 다시)
+function showCloseCheckError() {
+    canClose = false;
+    closeChecks.replaceChildren(mutedItem(LOAD_FAILED));
+    endReports.replaceChildren();
+    setText("lastClose", "");
+    updateCloseButton();
+    if (!dailyShown && !dailyLoading) {
+        loadDaily(dailyKey);
+    }
+}
+
+function closeCheckItem(check) {
+    const item = document.createElement("li");
+    item.dataset.check = check.key;
+    item.dataset.state = check.ok ? "ok" : "fail";
+    const mark = document.createElement("span");
+    mark.className = "check-mark";
+    mark.textContent = check.ok ? "✓" : "✗";
+    const name = document.createElement("span");
+    name.className = "check-text";
+    name.textContent = CLOSE_CHECK_TEXT[check.key] || check.key;
+    const value = document.createElement("span");
+    value.className = "check-value";
+    if (check.key === "session") {
+        value.textContent = check.count ? "가동 중" : "없음";
+    } else {
+        value.textContent = `${check.count}건`;
+    }
+    item.append(mark, name, value);
+    return item;
+}
+
+// 종료 보고 (G12): 그날 끝난 세션의 종료 시각 · 종료자 · 특이사항 (끝난 순)
+function renderEndReports(reports) {
+    if (!reports.length) {
+        endReports.replaceChildren(mutedItem("이날 종료된 세션 없음"));
+        return;
+    }
+    endReports.replaceChildren(
+        ...reports.map((report) => {
             const item = document.createElement("li");
-            item.dataset.check = check.key;
-            item.dataset.state = check.ok ? "ok" : "fail";
-            const mark = document.createElement("span");
-            mark.className = "check-mark";
-            mark.textContent = check.ok ? "✓" : "✗";
-            const name = document.createElement("span");
-            name.className = "check-text";
-            name.textContent = check.name;
-            const value = document.createElement("span");
-            value.className = "check-value";
-            value.textContent = check.value;
-            item.append(mark, name, value);
+            const head = document.createElement("span");
+            head.className = "end-report-head";
+            head.textContent = `세션 #${report.session_id} · ${formatMinute(report.ended_at)} 종료 · ${report.ended_by_name || "-"}`;
+            const note = document.createElement("span");
+            note.className = "muted";
+            note.textContent = report.end_note ? `특이사항: ${report.end_note}` : "특이사항 없음";
+            item.append(head, note);
             return item;
+        })
+    );
+}
+
+function renderLastClose(last) {
+    setText(
+        "lastClose",
+        last
+            ? `마지막 마감 ${formatMinute(last.generated_at)} · ${last.executed_by_name} (스냅샷 #${last.snapshot_id}) · 다시 마감하면 그날 집계를 새로 만듭니다`
+            : "아직 마감하지 않았습니다"
+    );
+}
+
+// [마감]: 조건이 모두 맞고, 마감 중이 아니고, 확인 칸이 닫혀 있을 때만 켜짐. 조건이 깨지면 확인 칸을 닫음
+function updateCloseButton() {
+    if (!canClose && !closing) {
+        closeConfirm.hidden = true;
+    }
+    closeButton.disabled = closing || !canClose || !closeConfirm.hidden;
+    if (closing) {
+        closeHint.textContent = "마감 중…";
+    } else {
+        closeHint.textContent = canClose ? "조건이 모두 맞습니다" : "조건이 모두 맞아야 켜집니다";
+    }
+}
+
+// [마감] → 같은 칸에서 한 번 더 확인 (alert · confirm 창 없음)
+function onCloseClick() {
+    if (!canClose || closing) {
+        return;
+    }
+    setText("closeConfirmText", `${closeDay} 마감할까요? 그날 검사 결과를 집계해 일별 통계에 넣습니다.`);
+    showMessage(closeMessage, "");
+    closeConfirm.hidden = false;
+    updateCloseButton();
+    closeYes.focus();
+}
+
+function onCloseCancel() {
+    closeConfirm.hidden = true;
+    updateCloseButton();
+    closeButton.focus();
+}
+
+// POST /api/v1/statistics/close/ {date}: 201 마감함 · 409 조건 안 맞음 / 같은 날짜 마감 중 / 합계 안 맞음 (서버 detail 그대로)
+async function onCloseConfirm() {
+    if (closing) {
+        return;
+    }
+    const day = closeDay;
+    closing = true;
+    closeCheckSeq += 1; // 그 전에 출발한 마감 조건 응답은 버림
+    setBusy(closeYes, true, "마감 중…");
+    closeNo.disabled = true;
+    updateCloseButton();
+    let response = null;
+    try {
+        response = await apiFetch("/api/v1/statistics/close/", {
+            method: "POST",
+            body: JSON.stringify({ date: day }),
+        });
+    } catch (error) {
+        response = null;
+    }
+    closing = false;
+    setBusy(closeYes, false, "마감 실행");
+    closeNo.disabled = false;
+    if (response && response.status === 401) {
+        return; // apiFetch가 로그인 화면으로 보내는 중
+    }
+    closeConfirm.hidden = true;
+    if (response && response.status === 201) {
+        const result = await response.json();
+        showMessage(
+            closeMessage,
+            `${day} 마감했습니다 · 검사 ${result.daily.total_count}건 (스냅샷 #${result.snapshot.id})`,
+            "info"
+        );
+    } else if (!response) {
+        showMessage(closeMessage, "연결이 끊겨 마감하지 못했습니다 · 다시 눌러 주세요");
+    } else {
+        showMessage(closeMessage, await readError(response));
+    }
+    updateCloseButton();
+    loadCloseCheck(); // 조건 · 마지막 마감, 마감했으면 일별 통계도 다시
+}
+
+// GET /api/v1/statistics/daily/ (기본 최근 7일): key = 「날짜 · 마지막 마감」, 실패하면 다음 마감 조건 확인 때 다시
+async function loadDaily(key) {
+    dailyLoading = true;
+    let data = null;
+    try {
+        data = await loadJson("/api/v1/statistics/daily/");
+    } catch (error) {
+        if (!dailyShown) {
+            showDailyError();
+        }
+    } finally {
+        dailyLoading = false;
+    }
+    if (data) {
+        dailyKey = key;
+        renderDaily(data);
+    }
+}
+
+function showDailyError() {
+    setText("statsRange", "");
+    renderTableMessage(dailyTableBody, DAILY_COLUMNS, LOAD_FAILED);
+    defectBars.replaceChildren(mutedText(LOAD_FAILED));
+}
+
+// E08: 최근 날짜가 위. AI 판정은 그 기간 가장 많은 날 대비 길이의 누적 가로 막대 (OK · UNKNOWN · NG)
+function renderDaily(data) {
+    dailyShown = true;
+    setText("statsRange", `${data.from} ~ ${data.to} · 마감한 날 ${data.days.length}일`);
+    if (data.days.length) {
+        const max = Math.max(1, ...data.days.map((day) => day.total_count));
+        dailyTableBody.replaceChildren(...data.days.slice().reverse().map((day) => dailyRow(day, max)));
+    } else {
+        renderTableMessage(dailyTableBody, DAILY_COLUMNS, "이 기간에 마감한 날이 없습니다 (오늘 줄은 마감한 뒤에 생깁니다)");
+    }
+    renderDefectBars(data.defects);
+}
+
+function dailyRow(day, max) {
+    const row = document.createElement("tr");
+    row.dataset.date = day.stat_date;
+    addCell(row, day.stat_date);
+    addCell(row, String(day.total_count));
+    const judge = document.createElement("div");
+    judge.className = "judge-cell";
+    const bar = document.createElement("div");
+    bar.className = "day-bar";
+    bar.style.width = `${(day.total_count / max) * 100}%`;
+    [["seg-ok", day.ok_count], ["seg-unknown", day.unknown_count], ["seg-ng", day.ng_count]].forEach(([name, value]) => {
+        const seg = document.createElement("span");
+        seg.className = name;
+        seg.style.flexGrow = String(value);
+        bar.append(seg);
+    });
+    const track = document.createElement("div");
+    track.className = "judge-track";
+    track.append(bar);
+    const counts = document.createElement("span");
+    counts.textContent = `${day.ok_count} / ${day.ng_count} / ${day.unknown_count}`;
+    judge.append(track, counts);
+    judge.title = `AI OK ${day.ok_count} · NG ${day.ng_count} · UNKNOWN ${day.unknown_count}`;
+    addCell(row).append(judge);
+    addCell(row, `${day.final_ok_count} / ${day.final_ng_count}`);
+    addCell(row, `${rateText(day.defect_rate)} / ${rateText(day.final_defect_rate)}`);
+    addCell(row, String(day.failed_job_count));
+    addCell(row, String(day.gap_minutes));
+    addCell(row, day.avg_ai_ms === null ? "N/A" : String(day.avg_ai_ms));
+    return row;
+}
+
+// 이물 종류별 검출 수 가로 막대 (class_id 순, 가장 많은 종류 대비 길이)
+function renderDefectBars(defects) {
+    if (!defects.length) {
+        defectBars.replaceChildren(mutedText("이 기간 검출 없음"));
+        return;
+    }
+    const max = Math.max(1, ...defects.map((defect) => defect.detect_count));
+    defectBars.replaceChildren(
+        ...defects.map((defect) => {
+            const line = document.createElement("div");
+            line.className = "defect-line";
+            line.dataset.classId = String(defect.class_id);
+            line.title = `검출 ${defect.detect_count}개 · 사진 ${defect.event_count}장`;
+            const name = document.createElement("span");
+            name.className = "defect-name";
+            name.textContent = `${defect.class_id} ${defect.class_name}`;
+            const track = document.createElement("span");
+            track.className = "defect-track";
+            const fill = document.createElement("span");
+            fill.className = "defect-fill";
+            fill.style.width = `${(defect.detect_count / max) * 100}%`;
+            track.append(fill);
+            const value = document.createElement("span");
+            value.textContent = String(defect.detect_count);
+            line.append(name, value, track);
+            return line;
         })
     );
 }
@@ -957,3 +1220,10 @@ function mutedItem(text) {
 }
 
 document.addEventListener("DOMContentLoaded", initDashboardPage);
+
+// 마감 버튼 · 확인 칸 (마감 집계 단계에서 더함, 위 initDashboardPage는 그대로)
+document.addEventListener("DOMContentLoaded", () => {
+    closeButton.addEventListener("click", onCloseClick);
+    closeYes.addEventListener("click", onCloseConfirm);
+    closeNo.addEventListener("click", onCloseCancel);
+});
