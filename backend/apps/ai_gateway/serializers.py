@@ -1,3 +1,7 @@
+"""
+AI 원천 응답 로그를 API 응답에 싣는 모양. inspections의 검사 이력 상세가 가져다 씀
+"""
+
 from rest_framework import serializers
 
 from .models import RawInferenceLog

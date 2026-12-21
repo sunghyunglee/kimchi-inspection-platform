@@ -13,6 +13,7 @@ const KST_FORMAT = new Intl.DateTimeFormat("en-CA", {
     hourCycle: "h23",
 });
 
+// Date → 한국 시간 조각 (연 · 월 · 일 · 시 · 분 · 초와 date = YYYY-MM-DD, time = HH:MM:SS)
 function kstParts(date) {
     const parts = {};
     KST_FORMAT.formatToParts(date).forEach(({ type, value }) => {
@@ -36,6 +37,7 @@ function formatKst(value) {
     return isToday(value) ? parts.time : `${parts.month}-${parts.day} ${parts.time}`;
 }
 
+// HH:MM:SS (Date를 받음: 마지막 갱신 · 조회 시각 표시)
 function formatTime(date) {
     return kstParts(date).time;
 }
@@ -49,6 +51,7 @@ function formatMinute(value) {
     return `${parts.hour}:${parts.minute}`;
 }
 
+// YYYY-MM-DD HH:MM, 값 없음 = "-"
 function formatDateTime(value) {
     if (!value) {
         return "-";

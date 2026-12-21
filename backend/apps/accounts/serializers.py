@@ -1,3 +1,7 @@
+"""
+계정 API의 입력 · 응답 모양: 내 정보, 회원가입, 로그인(JWT 발급)
+"""
+
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
@@ -86,7 +90,7 @@ class LoginSerializer(TokenObtainPairSerializer):
     로그인용 Serializer (Simple JWT TokenObtainPairSerializer 확장)
 
     - authenticate()로 아이디·비밀번호 확인 → RefreshToken.for_user()로 access·refresh 발급
-    - 실패 문구를 화면설계(SCR-01)대로 바꿈
+    - 실패 문구를 화면설계(SCR-01-1)대로 바꿈
     """
 
     default_error_messages = {

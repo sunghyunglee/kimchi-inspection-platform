@@ -1,3 +1,8 @@
+"""
+AI 서버(FastAPI) 호출 1회와 개발용 Mock 응답
+호출만 맡고, 재시도 · 원천 저장 · 판정은 inspections/services.py가 함
+"""
+
 import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -6,7 +11,7 @@ import requests
 from django.conf import settings
 from django.utils import timezone
 
-# 응답 약속(12 문서 10.1)대로 AI 서버가 만드는 필드만 담은 고정 응답 (FastAPI 연결 전까지 사용)
+# 응답 약속(12 문서 10.1)대로 AI 서버가 만드는 필드만 담은 고정 응답 (AI_USE_MOCK=True일 때 사용)
 # max_confidence·predicted_label은 백엔드가 계산하므로 넣지 않음
 MOCK_RESPONSE = {
     "model_key": "mock",
@@ -28,6 +33,11 @@ MOCK_BOX = {
 
 @dataclass
 class PredictResult:
+    """
+    AI 호출 1회의 결과. 응답을 받았으면 상태 코드와 본문, 못 받았으면 둘 다 None
+    error = 실패 이유 글자 (HTTP 200이면 빈 글자). 검사 실패 메시지에 모아 씀
+    """
+
     http_status: int | None = None
     response_payload: dict | list | str | None = None
     error: str = ""
@@ -75,7 +85,7 @@ def mock_predict(form_fields):
     - ng: 신뢰도가 NG 기준(NG_CONF) 이상인 박스 1개
     - unknown: 신뢰도가 저장 기준(DETECT_MIN_CONF)과 NG 기준 사이인 박스 1개
     - blur: 흐린 사진 (frame_quality blur)
-    - timeout: 응답 없음 → 재시도 4번 뒤 FAILED, 원천 4줄 (TC-04)
+    - timeout: 응답 없음 → 4번 시도(재시도 3번) 뒤 FAILED, 원천 4줄 (TC-04)
     """
     kind = mock_kind(form_fields["captured_at"])
     if kind == "timeout":

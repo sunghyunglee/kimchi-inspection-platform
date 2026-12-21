@@ -1,3 +1,7 @@
+"""
+카메라 업무 로직: 등록 · 수정(같은 역할의 사용 중 카메라는 1대), 감시 카메라 최신 값 갱신(PL-08)
+"""
+
 from datetime import timedelta
 
 from django.conf import settings

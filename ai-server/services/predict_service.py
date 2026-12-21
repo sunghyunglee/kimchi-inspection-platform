@@ -29,6 +29,7 @@ def read_image(data):
 
 
 def run_predict(model, image):
+    """잠금을 잡고 YOLO 추론 1회, 사진 1장의 결과를 돌려줌"""
     with predict_lock:
         return model.predict(
             image, imgsz=IMGSZ, conf=PREDICT_CONF, iou=NMS_IOU, verbose=False
@@ -79,4 +80,5 @@ def blur_variance(data):
 
 
 def frame_quality(data):
+    """흐림 판단: 라플라시안 분산이 BLUR_MIN_VAR 미만이면 blur, 아니면 ok"""
     return "blur" if blur_variance(data) < BLUR_MIN_VAR else "ok"

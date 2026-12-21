@@ -1,3 +1,7 @@
+"""
+검사 화면 4개(SCR-02 ~ SCR-05)와 검사 API (세션, 검사 이력 · 정정, 재검수, 정정 이력, 실시간 현황)
+"""
+
 from apps.accounts.permissions import IsAdminRole
 from django.views.generic import TemplateView
 from rest_framework import mixins, permissions, status, viewsets
@@ -28,7 +32,7 @@ from .serializers import (
 class InspectionPageView(TemplateView):
     """
     SCR-02 작업자 메인 (/inspection/)
-    지금은 로그인 뒤 이동할 껍데기, 화면 내용은 화면 단계에서 채움
+    화면 틀만 내려주고, 값은 inspection.js가 실시간 현황 API로 채움 (10초마다 갱신, 검사 시작 · 종료도 이 화면에서)
     """
 
     template_name = "inspections/inspection.html"
@@ -57,7 +61,8 @@ class ReviewPageView(TemplateView):
 class DashboardPageView(TemplateView):
     """
     SCR-05 관리자 대시보드 (/dashboard/)
-    지금은 로그인 뒤 이동할 껍데기, 화면 내용은 화면 단계에서 채움
+    화면 틀만 내려주고, 값은 dashboard.js가 실시간 현황 · 재검수 · 정정 · 검사 이력 API로 채움
+    관리자 전용 화면 (작업자가 열면 /inspection/으로 보냄)
     """
 
     template_name = "inspections/dashboard.html"

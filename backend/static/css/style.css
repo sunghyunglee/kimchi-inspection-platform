@@ -67,7 +67,7 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
 .panel { padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .panel h2 { margin-top: 0; }
 
-/* SCR-06 카메라 관리 */
+/* SCR-06 카메라 관리 (page-bar는 로그인 뒤 화면 공통) */
 .page-bar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
 .page-bar h2 { margin: 0; font-size: 20px; }
 .page-bar .btn-ghost { margin-left: auto; }
@@ -126,7 +126,7 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
 .segmented input:focus-visible + span { outline: 2px solid var(--primary-hover); }
 .readonly-field { margin: 0; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 6px; color: var(--muted); }
 
-/* SCR-02 작업자 메인 · 실시간 */
+/* SCR-02 작업자 메인 · 실시간 (tab-menu는 로그인 뒤 화면 공통) */
 .tab-menu { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
 .tab { padding: 8px 16px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
 .tab.is-current { border-bottom-color: var(--primary-hover); color: var(--text); font-weight: 600; }
@@ -253,7 +253,7 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
 .sub-panel > p { margin: 0; font-size: 13px; }
 .correction-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
 .correction-actions .btn-primary { margin-top: 0; }
-.correction-actions .btn-primary:disabled, .correction-actions .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 판정불가: 눌리지 않는 모양 (SCR-02 꺼진 버튼과 같음) */
+.correction-actions .btn-primary:disabled, .correction-actions .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 판정불가: 눌리지 않는 모양 (SCR-04 · SCR-05의 꺼진 버튼과 같은 모양) */
 .correction-actions p { margin: 0; font-size: 12px; }
 .todo-band { margin: 12px 0 0; padding: 10px 14px; background: var(--card); border: 1px solid var(--orange); border-left-width: 4px; border-radius: 8px; font-size: 13px; }
 .modal { width: min(480px, calc(100vw - 32px)); padding: 24px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; }
@@ -296,7 +296,7 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
 .review-form .btn-primary:disabled, .review-form .btn-primary:disabled:hover { background: transparent; border: 1px solid var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; } /* 결과 · 판정을 고르기 전: 눌리지 않는 모양 */
 .review-form .rule-note { margin-top: 8px; }
 
-/* SCR-05 관리자 대시보드 (공통 헤더 지금 영역 · 관리자 탭 포함) */
+/* SCR-05 관리자 대시보드 (공통 헤더 지금 영역 포함) */
 .app-nav a[aria-current="page"] { color: var(--text); font-weight: 600; }
 .dashboard-layout { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr) minmax(0, 4fr); grid-template-areas: "camera kpi alerts" "review failure alerts" "stats stats close"; gap: 16px; align-items: start; }
 .dashboard-layout > #cameraPanel { grid-area: camera; } /* 카메라 관리 화면에도 #alertPanel이 있어 대시보드 안으로 한정 */

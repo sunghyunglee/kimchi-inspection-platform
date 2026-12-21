@@ -1,3 +1,7 @@
+"""
+경보 테이블: 판정불가(재검수 필요), 검사 공백, 감시 카메라 점검 · 끊김
+"""
+
 from django.conf import settings
 from django.db import models
 

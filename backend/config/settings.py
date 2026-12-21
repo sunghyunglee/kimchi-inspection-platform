@@ -124,9 +124,9 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 AUTH_USER_MODEL = "accounts.User"
 
-# 이미지 업로드 파일 접근 경로
+# 사진 파일 접근 경로 (화면의 판정 사진 주소가 이 경로로 시작)
 MEDIA_URL = "/media/"
-# 실제 업로드 파일 저장 폴더
+# 사진 파일 저장 폴더
 MEDIA_ROOT = BASE_DIR / "media"
 # 검사 카메라 사진 폴더 (frames/YYYY/MM/DD/HHMMSS.jpg), frame_ref는 MEDIA_ROOT 기준 경로
 FRAME_DIR = MEDIA_ROOT / "frames"

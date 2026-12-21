@@ -1,4 +1,4 @@
-// SCR-01 회원가입: 입력값을 보내고, 400이면 칸마다 서버 문구를 보여 준다
+// SCR-01-2 회원가입: 입력값을 보내고, 400이면 칸마다 서버 문구를 보여 준다
 const signupForm = document.getElementById("signupForm");
 const signupMessage = document.getElementById("signupMessage");
 const signupButton = document.getElementById("signupButton");
@@ -33,6 +33,7 @@ async function submitSignup(event) {
     }
 }
 
+// 400 응답의 칸별 문구를 그 칸 아래에, 맞는 칸이 없으면 메시지 줄에 보여 줌
 function showErrors(errors) {
     Object.entries(errors).forEach(([field, messages]) => {
         const target = signupForm.querySelector(`[data-error-for="${field}"]`);

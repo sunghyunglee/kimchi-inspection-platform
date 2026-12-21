@@ -1,3 +1,8 @@
+"""
+계정 API 3개(회원가입 · 로그인 · 내 정보)와 화면 2개(로그인 · 회원가입)
+토큰 재발급은 Simple JWT의 View를 urls.py에서 바로 연결함
+"""
+
 from django.views.generic import TemplateView
 from rest_framework import generics, permissions
 from rest_framework_simplejwt.views import TokenObtainPairView
@@ -46,7 +51,7 @@ class MeAPIView(generics.RetrieveAPIView):
 
 class LoginPageView(TemplateView):
     """
-    SCR-01 로그인 화면 (/accounts/login/)
+    SCR-01-1 로그인 화면 (/accounts/login/)
     """
 
     template_name = "accounts/login.html"
@@ -54,7 +59,7 @@ class LoginPageView(TemplateView):
 
 class SignupPageView(TemplateView):
     """
-    SCR-01 회원가입 화면 (/accounts/signup/)
+    SCR-01-2 회원가입 화면 (/accounts/signup/)
     """
 
     template_name = "accounts/signup.html"

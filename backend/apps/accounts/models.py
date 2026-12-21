@@ -1,3 +1,8 @@
+"""
+사용자 테이블: Django 기본 사용자에서 이름 두 칸을 빼고 성명(full_name) · 역할(role)을 더함
+역할은 작업자(WORKER) · 관리자(ADMIN), is_active는 가입 승인 여부로 씀
+"""
+
 from django.contrib.auth.models import AbstractUser
 from django.contrib.auth.models import UserManager as DjangoUserManager
 from django.db import models
@@ -10,6 +15,10 @@ class UserRole(models.TextChoices):
 
 
 class UserManager(DjangoUserManager):
+    """
+    createsuperuser로 만든 계정은 역할을 관리자(ADMIN)로 둠
+    """
+
     def create_superuser(self, username, email=None, password=None, **extra_fields):
         extra_fields.setdefault("role", UserRole.ADMIN)
         return super().create_superuser(username, email, password, **extra_fields)

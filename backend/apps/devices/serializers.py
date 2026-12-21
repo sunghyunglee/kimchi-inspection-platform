@@ -1,3 +1,7 @@
+"""
+카메라 API의 입력 · 응답 모양: 목록 · 등록, 수정, 카메라 경보 이력
+"""
+
 from apps.alerts.models import Alert
 from rest_framework import serializers
 

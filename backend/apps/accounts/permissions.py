@@ -1,3 +1,7 @@
+"""
+역할 권한 검사. 관리자 전용 API가 가져다 씀 (inspections · alerts · devices의 views.py)
+"""
+
 from rest_framework.permissions import BasePermission
 
 from .models import UserRole

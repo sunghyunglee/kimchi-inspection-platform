@@ -1,3 +1,8 @@
+"""
+경보 API: 관리자의 수동 해소 1개
+경보 목록은 실시간 현황 API(inspections)와 카메라 경보 이력 API(devices)가 줌
+"""
+
 from apps.accounts.permissions import IsAdminRole
 from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
