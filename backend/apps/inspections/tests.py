@@ -15,6 +15,8 @@ from apps.ai_gateway.services import MOCK_RESPONSE, PredictResult
 from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.analytics.services import close_day
 from apps.devices.models import Device, DeviceRole, DeviceType
+from celery.exceptions import SoftTimeLimitExceeded
+from config import celery_app
 from django.conf import settings
 from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
@@ -25,7 +27,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from . import services
+from . import services, tasks
 from .models import (
     Decision,
     DecisionCorrection,
@@ -3259,3 +3261,108 @@ class PipelineLogTest(TestCase):
             InspectionJob.objects.filter(pk=job.pk).update(status=JobStatus.SUCCESS)
             with self.assertNoLogs("apps.inspections.services", "INFO"):
                 services.fail_job(job, "stale job (worker lost)")
+
+
+class InferenceTaskTest(TestCase):
+    """
+    Celery 작업 run_inference_task (12 문서 5.2): Worker가 받은 작업 1번 = task 줄 2개,
+    검사 일은 run_inference 그대로. 여기서는 Worker 없이 작업을 바로 실행(apply)해서 확인
+    """
+
+    fixtures = ["mock_model"]
+
+    @classmethod
+    def setUpTestData(cls):
+        worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        InspectionSession.objects.create(
+            started_by=worker,
+            started_at=timezone.make_aware(datetime(2026, 12, 10, 8, 0)),
+        )
+
+    def setUp(self):
+        media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, media)
+        override = override_settings(
+            MEDIA_ROOT=media,
+            FRAME_DIR=media / "frames",
+            AI_USE_MOCK=True,
+            AI_MOCK_SCHEDULE="",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        day_dir = media / "frames" / "2026" / "12" / "10"
+        day_dir.mkdir(parents=True)
+        (day_dir / "101600.jpg").write_bytes(b"jpg")
+        now = timezone.make_aware(datetime(2026, 12, 10, 10, 16, 5))
+        self.job = services.create_inspection_job(now=now).job
+
+    def run_task(self):
+        tasks.run_inference_task.apply(args=[self.job.id])
+        self.job.refresh_from_db()
+
+    def test_task_runs_inference_with_task_lines(self):
+        with self.assertLogs("apps.inspections", "INFO") as logs:
+            self.run_task()
+        self.assertEqual(self.job.status, JobStatus.SUCCESS)
+        self.assertEqual(
+            [r.event for r in logs.records],
+            [
+                "task.started",
+                "job.started",
+                "ai.call",
+                "result.saved",
+                "job.done",
+                "task.done",
+            ],
+        )
+        started, done = logs.records[0].fields, logs.records[-1].fields
+        self.assertEqual(started["task_id"], done["task_id"])
+        self.assertEqual(
+            (done["job_id"], done["status"]), (self.job.id, JobStatus.SUCCESS)
+        )
+        self.assertIn("duration_ms", done)
+
+    def test_second_delivery_does_not_run_again(self):
+        # acks_late: Worker가 죽으면 같은 작업이 다시 옴 → 조건부 UPDATE로 바로 끝 (12 문서 5.2 1번)
+        self.run_task()
+        with self.assertLogs("apps.inspections", "INFO") as logs:
+            self.run_task()
+        self.assertEqual([r.event for r in logs.records], ["task.started", "task.done"])
+        self.assertEqual(logs.records[-1].fields["status"], JobStatus.SUCCESS)
+        self.assertEqual(RawInferenceLog.objects.filter(job=self.job).count(), 1)
+        self.assertEqual(InferenceEvent.objects.filter(job=self.job).count(), 1)
+
+    def test_soft_time_limit_fails_job(self):
+        with mock.patch.object(
+            services, "call_predict", side_effect=SoftTimeLimitExceeded()
+        ):
+            self.run_task()
+        self.assertEqual(
+            (self.job.status, self.job.error_message), (JobStatus.FAILED, "time limit")
+        )
+        self.assertFalse(InferenceEvent.objects.filter(job=self.job).exists())
+
+    def test_worker_settings(self):
+        # Worker가 run_inference_task를 찾고 12 문서 5.2 설정으로 도는지
+        self.assertIn("apps.inspections.tasks.run_inference_task", celery_app.tasks)
+        conf = celery_app.conf
+        self.assertEqual(
+            (
+                conf.task_acks_late,
+                conf.task_reject_on_worker_lost,
+                conf.worker_prefetch_multiplier,
+                conf.task_soft_time_limit,
+                conf.task_time_limit,
+                conf.task_ignore_result,
+            ),
+            (True, True, 1, 40, 45, True),
+        )
