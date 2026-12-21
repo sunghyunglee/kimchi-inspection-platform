@@ -9,7 +9,7 @@ import math
 import time
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from apps.ai_gateway.models import AIModel, RawInferenceLog
@@ -989,3 +989,217 @@ def percent(part, whole):
     비율(%) 소수 첫째 자리, 분모가 0이면 N/A(None)
     """
     return round(part * 100 / whole, 1) if whole else None
+
+
+# ---------- PL-07 재판정 (관리 명령 rejudge) ----------
+# 10번 로그 자리(265 · 321 · 435행)를 밀지 않게 파일 끝에 둠
+
+REJUDGE_RESOLVE_NOTE = "재판정으로 판정 변경"
+
+
+@dataclass
+class RejudgeChange:
+    """
+    결과 1건의 재판정에서 바뀐 것 (출력용): 판정 전 · 뒤, 근거, 검출 수 전 · 뒤
+    """
+
+    job_id: int
+    captured_at: datetime
+    before: str
+    after: str
+    reasons: list
+    detections_before: int
+    detections_after: int
+
+    @property
+    def decision_changed(self):
+        return self.before != self.after
+
+    @property
+    def detections_changed(self):
+        return self.detections_before != self.detections_after
+
+
+@dataclass
+class RejudgeDay:
+    """
+    하루 재판정 결과: 결과 수, 기록을 고친 결과 수, 판정 · 검출이 바뀐 결과, 성공 원천이 없어 건너뛴 요청,
+    판정불가 경보 연 수 · 해소한 수, 끝난 뒤 재검수 대기 수
+    """
+
+    day: object
+    total: int = 0
+    updated: int = 0
+    changes: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    opened: int = 0
+    resolved: int = 0
+    review_waiting: int = 0
+
+    @property
+    def redetected(self):
+        return sum(change.detections_changed for change in self.changes)
+
+    @property
+    def decision_changes(self):
+        return sum(change.decision_changed for change in self.changes)
+
+
+def rejudge_day(day, dry_run=False):
+    """
+    PL-07 재판정 하루 (12 문서 5.7): 그날(한국시간 촬영 시각) 성공 요청의 결과를 마지막 성공 원천(HTTP 200)으로
+    지금 판정 규칙(settings DETECT_MIN_CONF · NG_CONF · RULE_VERSION)에 맞춰 다시 판정. 날짜마다 한 트랜잭션
+    - 결과의 판정 · 근거 · 규칙 버전 · 검출 수 · 예측 라벨을 고치고, 저장 기준을 넘는 검출이 달라지면 검출을 다시 만듦
+    - 새로 UNKNOWN이고 재검수가 없으면 판정불가 경보를 열고, UNKNOWN에서 바뀐 결과의 열린 판정불가 경보는 시스템이 해소
+    - 바꾸지 않는 것: 원천, 재검수, 정정, 요청 상태, 이미 해소된 경보. dry_run이면 계산만 하고 저장 안 함
+    """
+    result = RejudgeDay(day)
+    with transaction.atomic():
+        # 그 사이 검사 · 재검수가 같은 결과를 바꾸지 않게 결과 행을 잠금 (SQLite는 건너뜀)
+        events = list(
+            InferenceEvent.objects.select_for_update(of=("self",))
+            .filter(captured_at__date=day, job__status=JobStatus.SUCCESS)
+            .select_related("job", "job__device", "review")
+            .prefetch_related(
+                Prefetch("detections", queryset=DetectionResult.objects.order_by("id"))
+            )
+            .order_by("captured_at", "id")
+        )
+        # 요청마다 마지막 성공 원천 (시도 번호 순으로 덮어써 마지막이 남음)
+        raw_logs = {
+            raw_log.job_id: raw_log
+            for raw_log in RawInferenceLog.objects.filter(
+                job_id__in=[event.job_id for event in events], http_status=200
+            ).order_by("job_id", "attempt_no")
+        }
+        result.total = len(events)
+        for event in events:
+            raw_log = raw_logs.get(event.job_id)
+            payload = raw_log.response_payload if raw_log else None
+            if payload is None or not is_valid_response(payload):
+                result.skipped.append(event.job_id)
+            else:
+                rejudge_event(event, payload, result, dry_run)
+            if event.decision == Decision.UNKNOWN and not hasattr(event, "review"):
+                result.review_waiting += 1
+    return result
+
+
+def rejudge_event(event, payload, result, dry_run):
+    """
+    결과 1건 다시 판정 (refine_inference와 같은 계산). 바뀐 것이 있으면 result에 더하고, dry_run이 아니면 저장
+    event의 판정은 새 값으로 바꿔 둠 (재검수 대기 수를 새 판정으로 셈)
+    """
+    max_confidence = max(
+        (d["box_confidence"] for d in payload["detections"]), default=None
+    )
+    decision, reasons = judge(
+        payload["detections"], payload["frame_quality"], max_confidence
+    )
+    detections = [
+        d
+        for d in payload["detections"]
+        if d["box_confidence"] >= settings.DETECT_MIN_CONF
+    ]
+    old_rows = [
+        (row.class_id, row.class_name, row.box_confidence, row.bbox)
+        for row in event.detections.all()
+    ]
+    new_rows = [
+        (d["class_id"], d["class_name"], d["box_confidence"], d["bbox"])
+        for d in detections
+    ]
+    fields = {
+        "predicted_label": "foreign_object" if detections else "clean",
+        "max_confidence": max_confidence,
+        "decision": decision,
+        "rule_version": settings.RULE_VERSION,
+        "detect_count": len(detections),
+        "reasons": reasons,
+    }
+    updates = {
+        name: value for name, value in fields.items() if getattr(event, name) != value
+    }
+    if not updates and old_rows == new_rows:
+        return
+    before = event.decision
+    result.updated += 1
+    if before != decision or old_rows != new_rows:
+        result.changes.append(
+            RejudgeChange(
+                event.job_id,
+                event.captured_at,
+                before,
+                decision,
+                reasons,
+                len(old_rows),
+                len(new_rows),
+            )
+        )
+    for name, value in updates.items():
+        setattr(event, name, value)
+    if not dry_run and updates:
+        event.save(update_fields=[*updates, "updated_at"])
+    if not dry_run and old_rows != new_rows:
+        event.detections.all().delete()
+        DetectionResult.objects.bulk_create(
+            [
+                DetectionResult(
+                    inference_event=event,
+                    class_id=d["class_id"],
+                    class_name=d["class_name"],
+                    box_confidence=d["box_confidence"],
+                    bbox=d["bbox"],
+                )
+                for d in detections
+            ]
+        )
+    if before != Decision.UNKNOWN and decision == Decision.UNKNOWN:
+        open_rejudge_alert(event, result, dry_run)
+    elif before == Decision.UNKNOWN and decision != Decision.UNKNOWN:
+        resolve_rejudge_alerts(event, result, dry_run)
+
+
+def open_rejudge_alert(event, result, dry_run):
+    """
+    새로 UNKNOWN: 재검수가 없고 열린 판정불가 경보도 없으면 1건 (BR-05, refine_inference와 같은 경보)
+    """
+    if hasattr(event, "review"):
+        return
+    if Alert.objects.filter(
+        inference_event=event, alert_type=AlertType.UNKNOWN, status=AlertStatus.OPEN
+    ).exists():
+        return
+    result.opened += 1
+    if dry_run:
+        return
+    alert = Alert.objects.create(
+        alert_type=AlertType.UNKNOWN,
+        inference_event=event,
+        device=event.job.device,
+        message="판정불가: 육안 재검수 필요",
+    )
+    transaction.on_commit(lambda: broadcast_alert_opened(alert))
+
+
+def resolve_rejudge_alerts(event, result, dry_run):
+    """
+    UNKNOWN에서 바뀜: 그 결과의 열린 판정불가 경보를 시스템이 해소 (해소자 없음, 사유 = 재판정으로 판정 변경)
+    """
+    alerts = list(
+        Alert.objects.filter(
+            inference_event=event, alert_type=AlertType.UNKNOWN, status=AlertStatus.OPEN
+        )
+    )
+    result.resolved += len(alerts)
+    if dry_run:
+        return
+    now = timezone.now()
+    for alert in alerts:
+        alert.status = AlertStatus.RESOLVED
+        alert.resolved_at = now
+        alert.resolve_note = REJUDGE_RESOLVE_NOTE
+        alert.save(
+            update_fields=["status", "resolved_at", "resolve_note", "updated_at"]
+        )
+        transaction.on_commit(lambda alert=alert: broadcast_alert_resolved(alert))

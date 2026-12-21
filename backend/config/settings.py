@@ -147,10 +147,10 @@ AI_TIMEOUT_SEC = 5
 AI_MAX_RETRY = 3
 AI_RETRY_BACKOFF_SEC = [1, 2, 4]
 
-# 판정 규칙 R1.0 (PL-03). 검출 저장 기준, NG 기준. 값을 바꾸면 RULE_VERSION을 올림
-DETECT_MIN_CONF = 0.3
-NG_CONF = 0.5
-RULE_VERSION = "R1.0"
+# 판정 규칙 R1.0 (PL-03). 검출 저장 기준, NG 기준. 값을 바꾸면 RULE_VERSION을 올리고 지난 결과는 rejudge (PL-07)
+DETECT_MIN_CONF = env.float("DETECT_MIN_CONF", default=0.3)
+NG_CONF = env.float("NG_CONF", default=0.5)
+RULE_VERSION = env("RULE_VERSION", default="R1.0")
 
 # 경보 점검 (PL-05). 검사 공백·감시 카메라 점검 기준(분), "흐르는 중"·"최근 사진" 판단 창(초), 멈춘 요청 기준(분)
 GAP_THRESHOLD_MIN = 5
