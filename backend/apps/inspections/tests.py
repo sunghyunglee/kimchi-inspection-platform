@@ -3,7 +3,7 @@ import json
 import shutil
 import tempfile
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
@@ -13,9 +13,10 @@ from apps.accounts.models import User, UserRole
 from apps.ai_gateway.models import AIModel, RawInferenceLog
 from apps.ai_gateway.services import MOCK_RESPONSE, PredictResult
 from apps.alerts.models import Alert, AlertStatus, AlertType
+from apps.analytics.services import close_day
 from apps.devices.models import Device, DeviceRole, DeviceType
 from django.conf import settings
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -2871,3 +2872,253 @@ class ClassNamesMatchAIServerTest(SimpleTestCase):
             )
         ]
         self.assertEqual(tables, [services.CLASS_NAMES])
+
+
+class RejudgeCommandTest(TestCase):
+    """
+    PL-07 재판정 (manage.py rejudge, 12 문서 5.7 · TC-13)
+    12-21 하루를 R1.0으로 정제 · 마감해 둠: 09:00 OK(정정 OK → NG) · 09:01 NG 0.75 · 09:02 UNKNOWN 0.4(재검수 OK)
+    · 09:03 NG 0.75 · 09:04 UNKNOWN 흐림(재검수 NG). R1.1(NG_CONF 0.8)이면 NG 0.75 두 건이 UNKNOWN
+    """
+
+    fixtures = ["mock_model"]
+    day = date(2026, 12, 21)
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="박관리",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.session = InspectionSession.objects.create(
+            started_by=cls.worker,
+            status=SessionStatus.STOPPED,
+            ended_by=cls.worker,
+            ended_at=cls.at(10),
+        )
+        cls.ok, cls.ng1, cls.unknown, cls.ng2, cls.blur = [
+            cls.make_event(minute, detections, quality)
+            for minute, detections, quality in [
+                (0, [], "ok"),
+                (1, [0.75], "ok"),
+                (2, [0.4], "ok"),
+                (3, [0.75], "ok"),
+                (4, [], "blur"),
+            ]
+        ]
+        services.create_correction(cls.admin, cls.ok.job, "NG", "사진 재확인")
+        services.create_review(cls.worker, cls.unknown, ReviewDecision.OK)
+        services.create_review(cls.worker, cls.blur, ReviewDecision.NG)
+        close_day(cls.admin, cls.day)
+
+    @staticmethod
+    def at(minute, day=21):
+        return timezone.make_aware(datetime(2026, 12, day, 9, minute))
+
+    @classmethod
+    def make_event(cls, minute, confidences, quality, day=21):
+        # 실제 흐름대로 요청 RUNNING → 성공 원천 → 정제(R1.0)
+        captured_at = cls.at(minute, day)
+        job = InspectionJob.objects.create(
+            session=cls.session,
+            device=cls.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=captured_at,
+            frame_ref=f"frames/2026/12/{day}/09{minute:02d}00.jpg",
+            captured_at=captured_at,
+            status=JobStatus.RUNNING,
+            started_at=captured_at,
+        )
+        payload = {
+            "model_key": "mock",
+            "detections": [
+                {
+                    "class_id": 1,
+                    "class_name": "plastic_stone_metal",
+                    "box_confidence": confidence,
+                    "bbox": [120, 80, 220, 160],
+                }
+                for confidence in confidences
+            ],
+            "frame_quality": quality,
+            "elapsed_ms": 0,
+        }
+        raw_log = RawInferenceLog.objects.create(
+            job=job,
+            attempt_no=1,
+            request_payload={"frame_ref": job.frame_ref},
+            response_payload=payload,
+            http_status=200,
+            requested_at=captured_at,
+            received_at=captured_at + timedelta(milliseconds=150),
+        )
+        return services.refine_inference(job, raw_log)
+
+    def rejudge(self, *extra, day_from="2026-12-21", day_to="2026-12-21"):
+        out = StringIO()
+        call_command("rejudge", "--from", day_from, "--to", day_to, *extra, stdout=out)
+        return out.getvalue()
+
+    def decisions(self):
+        return dict(InferenceEvent.objects.values_list("job_id", "decision"))
+
+    def human_counts(self):
+        return (
+            RawInferenceLog.objects.count(),
+            ManualReview.objects.count(),
+            DecisionCorrection.objects.count(),
+            InspectionJob.objects.filter(status=JobStatus.SUCCESS).count(),
+            Alert.objects.filter(status=AlertStatus.RESOLVED).count(),
+        )
+
+    def test_rule_must_match_setting(self):
+        # 결정 8: --rule이 설정 RULE_VERSION과 다르면 아무것도 안 함
+        before = self.decisions()
+        with self.assertRaisesMessage(
+            CommandError, "설정 RULE_VERSION R1.0과 다릅니다"
+        ):
+            self.rejudge("--rule", "R1.1")
+        self.assertEqual(self.decisions(), before)
+
+    def test_same_rule_changes_nothing(self):
+        out = self.rejudge("--rule", "R1.0")
+        self.assertIn(
+            "2026-12-21: 결과 5건 · 고침 0 · 판정 바뀜 0 · 검출 다시 만듦 0 · 원천 없음 0",
+            out,
+        )
+        self.assertIn("판정 · 검출이 바뀐 결과 없음", out)
+
+    @override_settings(NG_CONF=0.8, RULE_VERSION="R1.1")
+    def test_dry_run_saves_nothing(self):
+        before = (self.decisions(), self.human_counts(), Alert.objects.count())
+        out = self.rejudge("--rule", "R1.1", "--dry-run")
+        self.assertIn("dry-run: 저장하지 않음", out)
+        self.assertIn(
+            "2026-12-21: 결과 5건 · 고침 5 · 판정 바뀜 2 · 검출 다시 만듦 0 · 원천 없음 0"
+            " · 판정불가 경보 열림 2 · 해소 0 · 재검수 대기 2",
+            out,
+        )
+        self.assertIn(
+            f"요청 #{self.ng1.job_id} 09:01:00 NG → UNKNOWN (low_confidence:0.75)", out
+        )
+        self.assertEqual(
+            (self.decisions(), self.human_counts(), Alert.objects.count()), before
+        )
+        self.assertFalse(InferenceEvent.objects.exclude(rule_version="R1.0").exists())
+
+    @override_settings(NG_CONF=0.8, RULE_VERSION="R1.1")
+    def test_new_unknown_opens_alert_and_keeps_human_records(self):
+        # TC-13: 원천 · 재검수 · 정정 · 요청 상태 · 해소된 경보는 그대로, 새 UNKNOWN 2건에 판정불가 경보
+        before = self.human_counts()
+        out = self.rejudge("--rule", "R1.1")
+        self.assertIn(
+            "2026-12-21: 마감한 날 → 재검수 대기 2건을 처리한 뒤 다시 마감", out
+        )
+        decisions = self.decisions()
+        self.assertEqual(decisions[self.ng1.job_id], Decision.UNKNOWN)
+        self.assertEqual(decisions[self.ng2.job_id], Decision.UNKNOWN)
+        self.assertEqual(decisions[self.ok.job_id], Decision.OK)
+        self.ng1.refresh_from_db()
+        self.assertEqual(self.ng1.reasons, ["low_confidence:0.75"])
+        self.assertEqual(self.ng1.detect_count, 1)
+        self.assertEqual(
+            set(InferenceEvent.objects.values_list("rule_version", flat=True)), {"R1.1"}
+        )
+        opened = Alert.objects.filter(status=AlertStatus.OPEN)
+        self.assertEqual(
+            set(opened.values_list("inference_event_id", flat=True)),
+            {self.ng1.id, self.ng2.id},
+        )
+        self.assertEqual(self.human_counts(), before)
+        # 같은 규칙으로 다시 돌리면 바뀌는 것 없음
+        out = self.rejudge("--rule", "R1.1")
+        self.assertIn("고침 0 · 판정 바뀜 0", out)
+        self.assertEqual(opened.count(), 2)
+
+    @override_settings(NG_CONF=0.35, RULE_VERSION="R1.1")
+    def test_unknown_to_ng_resolves_open_alert_by_system(self):
+        # 12-20 재검수 전 UNKNOWN 0.4 (경보 열림) → NG 기준 0.35면 NG, 경보는 시스템이 해소
+        with override_settings(NG_CONF=0.5, RULE_VERSION="R1.0"):
+            waiting = self.make_event(0, [0.4], "ok", day=20)
+        alert = Alert.objects.get(inference_event=waiting)
+        out = self.rejudge("--rule", "R1.1", day_from="2026-12-20")
+        self.assertIn("2026-12-20: 결과 1건 · 고침 1 · 판정 바뀜 1", out)
+        self.assertIn("해소 1 · 재검수 대기 0", out)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertStatus.RESOLVED)
+        self.assertIsNone(alert.resolved_by)
+        self.assertIsNotNone(alert.resolved_at)
+        self.assertEqual(alert.resolve_note, "재판정으로 판정 변경")
+        waiting.refresh_from_db()
+        self.assertEqual(waiting.decision, Decision.NG)
+
+    def test_reviewed_result_gets_no_new_alert(self):
+        # 재검수한 UNKNOWN 0.4: NG로 바뀌었다가 다시 UNKNOWN이 돼도 경보를 열지 않음 (해소된 경보도 그대로)
+        resolved = Alert.objects.get(inference_event=self.unknown)
+        with override_settings(NG_CONF=0.35, RULE_VERSION="R1.1"):
+            self.rejudge("--rule", "R1.1")
+        with override_settings(NG_CONF=0.5, RULE_VERSION="R1.2"):
+            out = self.rejudge("--rule", "R1.2")
+        self.unknown.refresh_from_db()
+        self.assertEqual(self.unknown.decision, Decision.UNKNOWN)
+        self.assertIn("판정불가 경보 열림 0", out)
+        self.assertEqual(Alert.objects.filter(inference_event=self.unknown).count(), 1)
+        self.assertEqual(
+            Alert.objects.get(pk=resolved.pk).resolved_at, resolved.resolved_at
+        )
+
+    @override_settings(DETECT_MIN_CONF=0.5, RULE_VERSION="R1.1")
+    def test_detect_threshold_change_recreates_detections(self):
+        # 저장 기준 0.5: 0.4 박스는 원천에만 남고 검출을 다시 만듦 → 검출 없음 · OK
+        out = self.rejudge("--rule", "R1.1")
+        self.assertIn(
+            f"요청 #{self.unknown.job_id} 09:02:00 UNKNOWN → OK · 검출 1 → 0 (근거 없음)",
+            out,
+        )
+        self.unknown.refresh_from_db()
+        self.assertEqual(self.unknown.detect_count, 0)
+        self.assertEqual(self.unknown.predicted_label, "clean")
+        self.assertEqual(self.unknown.max_confidence, 0.4)
+        self.assertFalse(self.unknown.detections.exists())
+        self.assertEqual(self.ng1.detections.count(), 1)
+
+    def test_missing_raw_is_skipped(self):
+        RawInferenceLog.objects.filter(job=self.ng1.job).update(http_status=500)
+        with override_settings(NG_CONF=0.8, RULE_VERSION="R1.1"):
+            out = self.rejudge("--rule", "R1.1")
+        self.assertIn("원천 없음 1", out)
+        self.assertIn(f"요청 #{self.ng1.job_id}: 성공 원천이 없거나 깨져 건너뜀", out)
+        self.ng1.refresh_from_db()
+        self.assertEqual((self.ng1.decision, self.ng1.rule_version), ("NG", "R1.0"))
+
+    @override_settings(NG_CONF=0.8, RULE_VERSION="R1.1")
+    def test_failed_day_keeps_other_days(self):
+        # 날짜마다 한 트랜잭션: 12-20이 실패해도 12-21은 저장
+        with override_settings(NG_CONF=0.5, RULE_VERSION="R1.0"):
+            other = self.make_event(0, [0.75], "ok", day=20)
+        original = services.rejudge_event
+
+        def broken(event, *args):
+            if event.pk == other.pk:
+                raise RuntimeError("연결 끊김")
+            return original(event, *args)
+
+        with mock.patch.object(services, "rejudge_event", side_effect=broken):
+            with self.assertRaisesMessage(CommandError, "실패한 날짜 1개: 2026-12-20"):
+                self.rejudge("--rule", "R1.1", day_from="2026-12-20")
+        other.refresh_from_db()
+        self.assertEqual((other.decision, other.rule_version), ("NG", "R1.0"))
+        self.assertEqual(self.decisions()[self.ng1.job_id], Decision.UNKNOWN)
