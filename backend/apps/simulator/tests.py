@@ -1,8 +1,10 @@
+import os
 import shutil
 import tempfile
 from datetime import datetime, timedelta
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from apps.accounts.models import User
 from apps.alerts.models import Alert, AlertStatus, AlertType
@@ -17,6 +19,7 @@ from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
+from prometheus_client import REGISTRY
 
 from . import services
 
@@ -259,3 +262,137 @@ class LineSimulatorTest(TestCase):
         self.assertIn("라인 시뮬레이터를 멈췄습니다.", out.getvalue())
         self.monitor.refresh_from_db()
         self.assertIsNotNone(self.monitor.motion_started_at)
+
+
+@override_settings(DEBUG=True)
+class LoadTestCommandTest(TestCase):
+    """
+    부하 시험 load_test: 요청 N건을 한꺼번에 만들고 큐에 넣음 (테스트에서는 Worker 작업이 그 자리에서 실행)
+    """
+
+    fixtures = ["mock_model"]
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_superuser(
+            "admin1", password="kimchi-admin-01", full_name="김관리"
+        )
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+
+    def setUp(self):
+        self.media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.media)
+        override = override_settings(
+            MEDIA_ROOT=self.media,
+            FRAME_DIR=self.media / "frames",
+            AI_USE_MOCK=True,
+            AI_MOCK_SCHEDULE="",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def run_command(self, *args):
+        out = StringIO()
+        with self.assertLogs("apps.simulator", "INFO") as logs:
+            call_command("load_test", *args, stdout=out)
+        events = {
+            record.event: record.fields
+            for record in logs.records
+            if hasattr(record, "event")
+        }
+        return out.getvalue(), events
+
+    def test_jobs_run_and_session_closes(self):
+        output, events = self.run_command("--count", "3")
+        session = InspectionSession.objects.get()
+        # 시험용 세션: 간격 1초, 관리자가 열고, 요청을 넣은 뒤 바로 닫음
+        self.assertEqual(session.interval_sec, 1)
+        self.assertEqual(session.started_by, self.admin)
+        self.assertEqual(session.status, "STOPPED")
+        self.assertEqual(session.end_note, "부하 시험 load_test 3건 (시험 요청)")
+        jobs = list(InspectionJob.objects.order_by("scheduled_at"))
+        self.assertEqual([job.status for job in jobs], [JobStatus.SUCCESS] * 3)
+        # 1초 간격 회차 3개, 사진은 frames 밖 loadtest/ 1장을 같이 씀
+        gaps = [
+            (b.scheduled_at - a.scheduled_at).seconds for a, b in zip(jobs, jobs[1:])
+        ]
+        self.assertEqual(gaps, [1, 1])
+        self.assertEqual({job.frame_ref for job in jobs}, {jobs[0].frame_ref})
+        self.assertTrue(jobs[0].frame_ref.startswith("loadtest/"))
+        self.assertTrue((self.media / jobs[0].frame_ref).is_file())
+        self.assertIn("큐에 넣음 3/3건", output)
+        self.assertIn("결과: 성공 3 · 실패 0 · 미완료 0 (요청 3건)", output)
+        self.assertEqual(events["loadtest.started"]["count"], 3)
+        self.assertEqual(events["loadtest.queued"]["queued"], 3)
+        done = events["loadtest.done"]
+        self.assertEqual(
+            (done["success"], done["failed"], done["unfinished"]), (3, 0, 0)
+        )
+        self.assertEqual(done["retries"], 0)
+        self.assertGreaterEqual(done["total_ms_max"], done["total_ms_avg"])
+
+    def test_beat_does_not_pick_load_photo(self):
+        # 시험 사진은 frames/ 밖이라, 다음 실제 검사의 검사 접수가 고르지 않음
+        self.run_command("--count", "1")
+        InspectionSession.objects.create(started_by=self.worker)
+        self.assertIsNone(create_inspection_job().job)
+
+    def test_refused_while_inspection_running(self):
+        InspectionSession.objects.create(started_by=self.worker)
+        with self.assertRaisesMessage(CommandError, "가동 중인 검사가 있습니다"):
+            call_command("load_test", stdout=StringIO())
+        self.assertFalse(InspectionJob.objects.exists())
+
+    def test_refused_without_camera(self):
+        Device.objects.filter(pk=self.camera.pk).update(is_active=False)
+        with self.assertRaisesMessage(CommandError, "사용 중인 검사 카메라가 없습니다"):
+            call_command("load_test", stdout=StringIO())
+        self.assertFalse(InspectionSession.objects.exists())
+
+    def test_count_and_wait_ranges(self):
+        for args in (
+            ["--count", "0"],
+            ["--count", "51"],
+            ["--wait", "0"],
+            ["--wait", "601"],
+        ):
+            with self.subTest(args=args), self.assertRaises(CommandError):
+                call_command("load_test", *args, stdout=StringIO())
+        self.assertFalse(InspectionSession.objects.exists())
+
+    @override_settings(DEBUG=False)
+    def test_needs_debug(self):
+        with self.assertRaisesMessage(CommandError, "DEBUG=True"):
+            call_command("load_test", stdout=StringIO())
+
+    def test_warns_outside_worker_container(self):
+        # PROMETHEUS_MULTIPROC_DIR가 없으면(Worker 컨테이너 밖) 접수 지표가 안 잡힌다고 알림
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
+            output, _ = self.run_command("--count", "1")
+        self.assertIn("Worker 컨테이너 밖에서 실행 중", output)
+
+    def test_counts_metrics(self):
+        # Worker 지표: 접수 M01 · 완료 M02가 요청 수만큼 늘어남
+        def value(name, **labels):
+            return REGISTRY.get_sample_value(name, labels) or 0.0
+
+        before = (
+            value("kimchi_jobs_queued_total"),
+            value("kimchi_jobs_finished_total", status="SUCCESS", reason="none"),
+        )
+        self.run_command("--count", "2")
+        after = (
+            value("kimchi_jobs_queued_total"),
+            value("kimchi_jobs_finished_total", status="SUCCESS", reason="none"),
+        )
+        self.assertEqual((after[0] - before[0], after[1] - before[1]), (2, 2))
