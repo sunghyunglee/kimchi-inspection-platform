@@ -137,17 +137,16 @@ def check_monitor_camera(session, inspection, monitor, now):
     )
     if inspection.last_seen_at is None or inspection.last_seen_at < now - window:
         return None
-    offline = Alert.objects.filter(device=monitor, alert_type=AlertType.MONITOR_OFFLINE)
-    if offline.filter(status=AlertStatus.OPEN).exists():
+    if Alert.objects.filter(
+        device=monitor,
+        alert_type=AlertType.MONITOR_OFFLINE,
+        status=AlertStatus.OPEN,
+    ).exists():
         # 끊김 경보가 열려 있으면 점검 경보는 만들지 않음
         return None
-    last_offline_resolved = (
-        offline.filter(status=AlertStatus.RESOLVED)
-        .order_by("-resolved_at")
-        .values_list("resolved_at", flat=True)
-        .first()
-    )
-    candidates = [t for t in (monitor.last_motion_at, last_offline_resolved) if t]
+    candidates = [
+        t for t in (monitor.last_motion_at, last_offline_resolved_at(monitor)) if t
+    ]
     if not candidates:
         return None
     if now - max(candidates) < timedelta(minutes=settings.MONITOR_NO_MOTION_MIN):
@@ -290,15 +289,24 @@ def is_offline(monitor, now):
     → 수동 해소 뒤에도 영상이 없으면 해소 시각부터 다시 셈 (감시 카메라 점검과 같은 규칙)
     둘 다 없으면(영상을 받은 적 없음) 판단하지 않음
     """
-    last_resolved = Alert.objects.filter(
+    candidates = [
+        t for t in (monitor.last_seen_at, last_offline_resolved_at(monitor)) if t
+    ]
+    if not candidates:
+        return False
+    return now - max(candidates) > timedelta(seconds=settings.MONITOR_OFFLINE_SEC)
+
+
+def last_offline_resolved_at(monitor):
+    """
+    그 감시 카메라의 마지막으로 해소된 끊김 경보의 해소 시각 (없으면 None)
+    점검 경보(check_monitor_camera)와 끊김 경보(is_offline)가 같은 기준으로 다시 셈
+    """
+    return Alert.objects.filter(
         device=monitor,
         alert_type=AlertType.MONITOR_OFFLINE,
         status=AlertStatus.RESOLVED,
     ).aggregate(last=Max("resolved_at"))["last"]
-    candidates = [t for t in (monitor.last_seen_at, last_resolved) if t]
-    if not candidates:
-        return False
-    return now - max(candidates) > timedelta(seconds=settings.MONITOR_OFFLINE_SEC)
 
 
 def moving_recently(monitor, now):
@@ -355,6 +363,16 @@ def resolve_alert(user, alert, resolve_note, now=None):
             ]
         )
         transaction.on_commit(lambda: broadcast_alert_resolved(alert))
+    # 수동 해소 1건 = 1줄: 누가 닫았는지는 번호만 (사유 글은 DB에만)
+    log_event(
+        logger,
+        "alert.resolved",
+        alert_id=alert.id,
+        alert_type=alert.alert_type,
+        device_code=alert.device.device_code,
+        resolved_by_id=user.id,
+        gap_ended_at=alert.gap_ended_at,
+    )
     return alert
 
 

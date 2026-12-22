@@ -71,3 +71,10 @@ class JsonLogFormatTest(SimpleTestCase):
         with self.assertLogs("apps.realtime", "DEBUG") as logs:
             broadcast("job.failed", {"id": 1})
         self.assertEqual(logs.records[0].event, "broadcast")
+
+    def test_celery_repeat_lines_off(self):
+        # Celery가 작업마다 찍는 줄(Worker 받음 · 끝남, Beat 보냄)은 LOGGING에서 WARNING부터만
+        # Worker · Beat를 -l info로 켜도 이 세 곳은 경고 · 오류 줄만 나옴
+        for name in ("celery.worker.strategy", "celery.app.trace", "celery.beat"):
+            with self.subTest(name=name):
+                self.assertEqual(logging.getLogger(name).level, logging.WARNING)

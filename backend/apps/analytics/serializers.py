@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from . import services
-from .models import MartDaily, MartDefectDaily, MartSnapshot
+from .models import MartDaily, MartSnapshot
 
 # ---------- 입력 ----------
 

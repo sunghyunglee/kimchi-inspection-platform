@@ -484,6 +484,19 @@ class WatchMonitorTest(TestCase):
             ["alert.opened", "alert.resolved"],
         )
 
+    def test_last_offline_resolved_is_latest(self, broadcast):
+        # 끊김 · 점검 경보의 다시 세는 기준 = 해소된 끊김 경보 중 가장 늦은 해소 시각 (열린 경보는 안 봄)
+        self.assertIsNone(services.last_offline_resolved_at(self.monitor))
+        for minute in (4, 1):
+            alert = self.make_alert(AlertType.MONITOR_OFFLINE)
+            Alert.objects.filter(id=alert.id).update(
+                status=AlertStatus.RESOLVED, resolved_at=self.at(13, minute)
+            )
+        self.make_alert(AlertType.MONITOR_OFFLINE)
+        self.assertEqual(
+            services.last_offline_resolved_at(self.monitor), self.at(13, 4)
+        )
+
     def test_offline_resolved_when_seen_again(self, broadcast):
         # TC-15: 영상이 다시 들어오면 끊김 경보 자동 해소 (해소자 없음, 사유만)
         offline = self.make_alert(AlertType.MONITOR_OFFLINE)
@@ -684,6 +697,27 @@ class AlertResolveAPITest(InspectionResultTestData):
         resolved_at = alert.resolved_at
         alert.refresh_from_db()
         self.assertEqual(alert.resolved_at, resolved_at)
+
+    def test_manual_resolve_logged(self):
+        # 수동 해소 1건 = alert.resolved 1줄: 해소자 번호만, 사유 글은 남기지 않음. 두 번째(멱등)는 줄 없음
+        alert = self.make_gap_alert()
+        with self.assertLogs("apps.alerts", "INFO") as logs:
+            self.client.post(
+                self.url(alert), {"resolve_note": "커넥터 재체결"}, format="json"
+            )
+        [record] = logs.records
+        alert.refresh_from_db()
+        self.assertEqual((record.event, record.levelname), ("alert.resolved", "INFO"))
+        self.assertEqual(
+            (record.fields["alert_id"], record.fields["alert_type"]),
+            (alert.id, AlertType.INSPECTION_GAP),
+        )
+        self.assertEqual(record.fields["device_code"], self.device.device_code)
+        self.assertEqual(record.fields["resolved_by_id"], self.admin.id)
+        self.assertEqual(record.fields["gap_ended_at"], alert.gap_ended_at)
+        self.assertNotIn("resolve_note", record.fields)
+        with self.assertNoLogs("apps.alerts", "INFO"):
+            self.client.post(self.url(alert), {"resolve_note": "다시"}, format="json")
 
     def test_worker_forbidden_and_anonymous_unauthorized(self):
         alert = self.make_gap_alert()
