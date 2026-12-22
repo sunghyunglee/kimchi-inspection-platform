@@ -1,0 +1,129 @@
+# 김치 검사 플랫폼을 컨테이너로 실행 (저장소 맨 위 폴더에서 docker compose ...)
+# Dockerfile 2개(backend · ai-server) + 공식 이미지 2개(PostgreSQL · Redis) = 이미지 4개 → 컨테이너 6개
+# 값은 같은 폴더의 .env에서 읽음 (.env.example을 복사해 만듦)
+name: kimchi-inspection-platform
+
+# Django · Worker · Beat 공통: 같은 backend 이미지와 같은 환경변수, 실행 명령(command)만 다름
+x-backend: &backend
+  image: kimchi-backend:1.0
+  environment:
+    # settings.py가 읽는 이름 그대로
+    SECRET_KEY: ${SECRET_KEY:?.env.example을 .env로 복사하세요}
+    DEBUG: ${DEBUG}
+    ALLOWED_HOSTS: ${ALLOWED_HOSTS}
+    DB_ENGINE: ${DB_ENGINE}
+    DB_NAME: ${DB_NAME}
+    DB_USER: ${DB_USER}
+    DB_PASSWORD: ${DB_PASSWORD}
+    DB_HOST: ${DB_HOST}
+    DB_PORT: ${DB_PORT}
+    CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+    AI_USE_MOCK: ${AI_USE_MOCK}
+    AI_SERVER_URL: ${AI_SERVER_URL}
+    AI_MOCK_SCHEDULE: ${AI_MOCK_SCHEDULE}
+    INSPECTION_INTERVAL_SEC: ${INSPECTION_INTERVAL_SEC}
+  volumes:
+    # 검사 카메라 사진 (settings.py MEDIA_ROOT = /app/media)
+    # 시뮬레이터가 쓰고, Worker가 읽어 AI 서버로 보내고, Django가 화면에 보여 줌
+    - media:/app/media
+
+services:
+  # 1. Django 웹 서버 (화면 · API · 관리자)
+  django:
+    <<: *backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python manage.py runserver 0.0.0.0:8000
+    ports:
+      - "127.0.0.1:${DJANGO_PUBLISH_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/accounts/login/', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  # 2. Celery Worker: 검사 1건 실행 (사진 → AI 서버 → 판정 · 저장), 경보 점검
+  # 동시 실행 2개: PC CPU 수만큼 프로세스가 뜨지 않게, AI가 늦어도 경보 점검이 밀리지 않게
+  worker:
+    <<: *backend
+    command: celery -A config worker --loglevel=INFO --concurrency=2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-server:
+        condition: service_healthy
+
+  # 3. Celery Beat: 정해진 때(5초 · 10초 · 60초)에 작업을 큐에 넣기만 함, 실행은 Worker
+  beat:
+    <<: *backend
+    command: celery -A config beat --loglevel=INFO
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # 4. FastAPI AI 서버 (YOLO 추론). 컨테이너끼리만 씀: http://ai-server:8001
+  # 기본은 CPU판. GPU판은 compose.gpu.yaml을 겹쳐 읽음 (.env의 COMPOSE_FILE 한 줄)
+  ai-server:
+    build:
+      context: ./ai-server
+      dockerfile: Dockerfile
+      args:
+        AI_DEVICE: cpu
+    image: kimchi-ai-server:1.0-cpu
+    volumes:
+      # 가중치 (models/yolo_model.py가 /app/models/exp6_hsvs04.pt를 읽음), 읽기 전용
+      - ./ai-server/models:/app/models:ro
+    healthcheck:
+      # 모델을 읽어야 200 (없으면 503 → unhealthy, Worker가 켜지지 않음)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  # 5. PostgreSQL 16 (9번과 같은 판 · 로캘 C.UTF-8)
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?.env.example을 .env로 복사하세요}
+      POSTGRES_INITDB_ARGS: --locale=C.UTF-8
+      # 처음 켤 때 docker/postgres/init 스크립트가 이 값으로 업무 계정 · DB를 만듦
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+    ports:
+      # PC의 DBeaver 등에서 접속 (컨테이너끼리는 postgres:5432)
+      - "127.0.0.1:${DB_PUBLISH_PORT:-5435}:5432"
+    volumes:
+      # DB 데이터 (컨테이너를 지워도 남음, docker compose down -v 는 지움)
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # 6. Redis (Celery 작업 큐). 컨테이너끼리만 씀: redis://redis:6379/0
+  # 10번과 같이 볼륨 없음 (큐는 잠깐 쓰는 것, 결과는 PostgreSQL에 남김)
+  redis:
+    image: redis:7.4
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres_data:
+  media:

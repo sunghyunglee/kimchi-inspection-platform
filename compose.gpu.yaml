@@ -1,0 +1,18 @@
+# AI 서버 GPU판: compose.yaml 위에 겹쳐 읽는 파일 (ai-server만 바뀌고 나머지 5개는 그대로)
+# 켜는 법: .env의 "# COMPOSE_FILE=compose.yaml:compose.gpu.yaml" 줄에서 # 를 지우고
+#          docker compose up -d --build ai-server
+# 끄는 법: 그 줄 앞에 # 를 다시 붙이고 docker compose up -d ai-server (CPU판 이미지는 남아 있어 다시 빌드 안 함)
+# 필요: PC에 NVIDIA GPU · 드라이버, Docker의 GPU 지원 (Docker Desktop WSL2 또는 NVIDIA Container Toolkit)
+services:
+  ai-server:
+    build:
+      args:
+        AI_DEVICE: gpu
+    image: kimchi-ai-server:1.0-gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
