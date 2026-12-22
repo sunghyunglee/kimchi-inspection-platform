@@ -3471,7 +3471,7 @@ class BeatScheduleTest(SimpleTestCase):
     """
 
     def test_beat_schedule_points_to_registered_tasks(self):
-        # Worker가 켜질 때처럼 각 앱의 tasks.py를 찾아 등록한 뒤, 일정 2개가 그 작업을 가리키는지
+        # Worker가 켜질 때처럼 각 앱의 tasks.py를 찾아 등록한 뒤, 일정 3개가 그 작업을 가리키는지
         celery_app.loader.import_default_modules()
         schedule = celery_app.conf.beat_schedule
         self.assertEqual(
@@ -3479,6 +3479,7 @@ class BeatScheduleTest(SimpleTestCase):
             {
                 "apps.inspections.tasks.create_inspection_job_task": 5,
                 "apps.alerts.tasks.check_alerts_task": 60,
+                "apps.alerts.tasks.watch_monitor_camera_task": 10,
             },
         )
         for entry in schedule.values():

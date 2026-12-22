@@ -416,6 +416,152 @@ class CheckAlertsTest(TestCase):
         return job
 
 
+@mock.patch("apps.inspections.services.broadcast")
+class WatchMonitorTest(TestCase):
+    """
+    PL-08 감시 카메라 판단 4~7단계 (TC-15 끊김, TC-16 점검 자동 해소)
+    마지막 영상 13:04:29 → 13:05:00에 판단하면 31초 없음
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.monitor = Device.objects.create(
+            device_code="MON-01",
+            device_name="감시 카메라",
+            device_role=DeviceRole.MONITOR,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+
+    def setUp(self):
+        self.session = InspectionSession.objects.create(
+            started_by=self.worker, started_at=self.at(8, 0)
+        )
+        self.set_monitor(
+            last_seen_at=self.at(13, 4, 29), last_motion_at=self.at(13, 4, 20)
+        )
+
+    def at(self, hour, minute, second=0):
+        return timezone.make_aware(datetime(2026, 12, 10, hour, minute, second))
+
+    def set_monitor(self, **fields):
+        Device.objects.filter(pk=self.monitor.pk).update(**fields)
+
+    def watch(self, hour, minute, second=0):
+        return services.watch_monitor_camera(now=self.at(hour, minute, second))
+
+    def make_alert(self, alert_type, **fields):
+        return Alert.objects.create(
+            device=self.monitor, alert_type=alert_type, message="감시 카메라", **fields
+        )
+
+    def test_offline_after_30_seconds(self, broadcast):
+        # 30초까지는 아님, 넘으면 끊김 경보 1건. 계속 끊겨도 OPEN 1건만 (CK-20)
+        self.assertEqual(self.watch(13, 4, 59).opened, [])
+        alert = self.watch(13, 5).opened[0]
+        self.assertEqual(alert.alert_type, AlertType.MONITOR_OFFLINE)
+        self.assertEqual(alert.device, self.monitor)
+        self.assertEqual(alert.message, "감시 카메라 끊김: 영상 30초 넘게 없음")
+        self.assertEqual(self.watch(13, 5, 10).opened, [])
+        self.assertEqual(Alert.objects.count(), 1)
+
+    def test_offline_closes_open_check(self, broadcast):
+        # TC-15: 점검 경보가 열려 있으면 끊김 경보를 열면서 같은 트랜잭션에서 닫음
+        check = self.make_alert(AlertType.MONITOR_CHECK)
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.watch(13, 5)
+        check.refresh_from_db()
+        self.assertEqual(result.resolved, [check])
+        self.assertEqual(check.status, AlertStatus.RESOLVED)
+        self.assertEqual(check.resolve_note, "끊김 경보로 전환")
+        self.assertIsNone(check.resolved_by)
+        self.assertEqual(check.resolved_at, self.at(13, 5))
+        self.assertEqual(
+            [call.args[0] for call in broadcast.call_args_list],
+            ["alert.opened", "alert.resolved"],
+        )
+
+    def test_offline_resolved_when_seen_again(self, broadcast):
+        # TC-15: 영상이 다시 들어오면 끊김 경보 자동 해소 (해소자 없음, 사유만)
+        offline = self.make_alert(AlertType.MONITOR_OFFLINE)
+        self.assertEqual(self.watch(13, 5).resolved, [])
+        self.set_monitor(last_seen_at=self.at(13, 5, 10))
+        with self.assertLogs("apps.alerts", "INFO") as logs:
+            result = self.watch(13, 5, 20)
+        offline.refresh_from_db()
+        self.assertEqual(result.resolved, [offline])
+        self.assertEqual(offline.status, AlertStatus.RESOLVED)
+        self.assertEqual(offline.resolve_note, "영상 다시 수신")
+        self.assertIsNone(offline.resolved_by)
+        [record] = logs.records
+        self.assertEqual((record.event, record.levelname), ("alert.resolved", "INFO"))
+        self.assertEqual(
+            (record.fields["alert_type"], record.fields["resolve_note"]),
+            (AlertType.MONITOR_OFFLINE, "영상 다시 수신"),
+        )
+
+    def test_check_resolved_when_moving_again(self, broadcast):
+        # TC-16: 영상만 들어와서는 안 닫히고, 움직임이 다시 잡히면 자동 해소
+        check = self.make_alert(AlertType.MONITOR_CHECK)
+        self.set_monitor(
+            last_seen_at=self.at(13, 4, 50), last_motion_at=self.at(12, 58)
+        )
+        self.assertEqual(self.watch(13, 5).resolved, [])
+        self.set_monitor(last_motion_at=self.at(13, 4, 55))
+        result = self.watch(13, 5, 10)
+        check.refresh_from_db()
+        self.assertEqual(result.resolved, [check])
+        self.assertEqual(check.resolve_note, "움직임 다시 감지")
+
+    def test_stopped_session_no_offline_but_resolves(self, broadcast):
+        # BR-18: 가동 중이 아니면 끊김 경보를 열지 않음. 자동 해소는 세션과 상관없이
+        InspectionSession.objects.filter(pk=self.session.pk).update(
+            status=SessionStatus.STOPPED, ended_at=self.at(12, 0), ended_by=self.worker
+        )
+        self.assertEqual(self.watch(13, 5).opened, [])
+        offline = self.make_alert(AlertType.MONITOR_OFFLINE)
+        self.set_monitor(last_seen_at=self.at(13, 5))
+        self.assertEqual(self.watch(13, 5, 10).resolved, [offline])
+
+    def test_offline_counts_from_manual_resolve(self, broadcast):
+        # 관리자가 끊김 경보를 닫은 뒤에도 영상이 없으면 해소 시각부터 30초 뒤 다시 경보
+        self.set_monitor(last_seen_at=self.at(13, 0))
+        self.make_alert(
+            AlertType.MONITOR_OFFLINE,
+            status=AlertStatus.RESOLVED,
+            resolved_by=self.worker,
+            resolve_note="카메라 교체 중",
+            resolved_at=self.at(13, 4, 40),
+        )
+        self.assertEqual(self.watch(13, 5).opened, [])
+        self.assertEqual(len(self.watch(13, 5, 11).opened), 1)
+
+    def test_no_record_no_offline(self, broadcast):
+        # 영상을 받은 적 없는 감시 카메라는 판단하지 않음 (감시 카메라 점검과 같은 규칙)
+        self.set_monitor(last_seen_at=None)
+        self.assertEqual(self.watch(13, 5).opened, [])
+
+    def test_no_monitor_quiet(self, broadcast):
+        # 카메라 지정 누락 경고는 경보 점검이 1분에 1번 (10초마다 남기지 않음)
+        Device.objects.filter(pk=self.monitor.pk).update(is_active=False)
+        with self.assertNoLogs("apps.alerts"):
+            result = self.watch(13, 5)
+        self.assertEqual((result.opened, result.resolved), ([], []))
+
+    def test_beat_task_watches_monitor(self, broadcast):
+        # Beat 작업 1번 = watch_monitor_camera 1번
+        self.set_monitor(last_seen_at=timezone.now() - timedelta(minutes=1))
+        tasks.watch_monitor_camera_task.apply()
+        self.assertTrue(
+            Alert.objects.filter(
+                alert_type=AlertType.MONITOR_OFFLINE, status=AlertStatus.OPEN
+            ).exists()
+        )
+
+
 class AlertResolveAPITest(InspectionResultTestData):
     """
     U-04 경보 수동 해소 (SCR-05, 관리자)

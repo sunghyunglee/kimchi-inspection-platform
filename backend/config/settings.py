@@ -163,8 +163,10 @@ STALE_JOB_MIN = 2
 # .env 한 줄을 바꾸고 다시 켜면 다음 [검사 시작]부터 적용 (가동 중인 세션은 시작할 때 값 그대로)
 # 0 이하는 켤 때 거절, 30 미만은 주의 한 줄 (inspections/checks.py)
 INSPECTION_INTERVAL_SEC = env.int("INSPECTION_INTERVAL_SEC", default=60)
-# 감시 카메라 판단 주기(초). 실제 감시 카메라가 없어서 지금은 라인 시뮬레이터가 읽음 (PL-08)
+# 감시 카메라 판단 (PL-08): Beat가 MONITOR_CHECK_SEC(초)마다 끊김 경보 · 자동 해소를 봄
+# (라인 시뮬레이터도 이 주기로 감시 카메라 값을 씀). 영상이 MONITOR_OFFLINE_SEC(초) 넘게 없으면 끊김
 MONITOR_CHECK_SEC = 10
+MONITOR_OFFLINE_SEC = 30
 
 # 마감 집계 (PL-06). 같은 날짜 마감 잠금을 기다리는 최대 시간(초), 넘으면 409 (12 문서 9장)
 MART_LOCK_TIMEOUT_SEC = env.int("MART_LOCK_TIMEOUT_SEC", default=10)
@@ -185,7 +187,8 @@ CELERY_TASK_TIME_LIMIT = 45
 
 # Celery Beat 일정 (12 문서 9장): Beat는 정해진 때에 작업을 큐에 넣기만 하고, 실행은 Worker가 함
 # 검사 접수: INSPECTION_CHECK_SEC마다 새 회차 사진이 있는지 봄. 검사 간격을 바꿔도 이 주기는 그대로
-# 경보 점검: ALERT_CHECK_SEC마다. 둘 다 Worker가 늦게 받으면 밀린 것은 버림 (expires, 다음 차례가 곧 옴)
+# 경보 점검: ALERT_CHECK_SEC마다. 감시 카메라 판단: MONITOR_CHECK_SEC마다
+# 셋 다 Worker가 늦게 받으면 밀린 것은 버림 (expires, 다음 차례가 곧 옴)
 INSPECTION_CHECK_SEC = 5
 ALERT_CHECK_SEC = 60
 CELERY_BEAT_SCHEDULE = {
@@ -198,6 +201,11 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.alerts.tasks.check_alerts_task",
         "schedule": ALERT_CHECK_SEC,
         "options": {"expires": ALERT_CHECK_SEC},
+    },
+    "watch-monitor-camera": {
+        "task": "apps.alerts.tasks.watch_monitor_camera_task",
+        "schedule": MONITOR_CHECK_SEC,
+        "options": {"expires": MONITOR_CHECK_SEC},
     },
 }
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from apps.accounts.models import User
 from apps.alerts.models import Alert, AlertStatus, AlertType
-from apps.alerts.services import check_alerts
+from apps.alerts.services import check_alerts, watch_monitor_camera
 from apps.devices.models import Device, DeviceRole, DeviceType
 from apps.inspections.models import InspectionJob, InspectionSession, JobStatus
 from apps.inspections.services import create_inspection_job
@@ -101,6 +101,7 @@ class LineSimulatorTest(TestCase):
     def run_line(self, plan, start, end, beat=True):
         """
         start~end를 1초씩: 카메라(tick) + Beat 대신 검사 접수(INSPECTION_CHECK_SEC마다) · 경보 점검(매 분 30초)
+        · 감시 카메라 판단(MONITOR_CHECK_SEC마다)
         """
         lines = []
         now = start
@@ -112,6 +113,8 @@ class LineSimulatorTest(TestCase):
                     enqueue_inference(result.job)
             if beat and now.second == 30:
                 check_alerts(now=now)
+            if beat and now.second % settings.MONITOR_CHECK_SEC == 0:
+                watch_monitor_camera(now=now)
             now += timedelta(seconds=services.STEP_SEC)
         return lines
 
@@ -183,6 +186,31 @@ class LineSimulatorTest(TestCase):
         # 08:07:30 경보 점검에서 열리고, 08:08:00 사진을 같은 걸음의 검사 접수가 잡아 해소
         self.assertEqual(alert.resolved_at, at(8, 8))
 
+    def test_monitor_off_alert_opens_and_resolves(self):
+        # TC-15: 08:02~08:04 감시 카메라 영상 끊김 (마지막 영상 08:01:50)
+        # → 08:02:30 판단에서 30초 넘어 끊김 경보 → 08:04:00 영상으로 자동 해소. 사진은 그대로
+        self.start_session()
+        plan = services.LinePlan(monitor_offs=[services.parse_window("08:02-08:04")])
+        lines = self.run_line(plan, at(8, 0), at(8, 2, 20))
+        self.assertFalse(Alert.objects.exists())
+        lines += self.run_line(plan, at(8, 2, 21), at(8, 2, 30))
+        alert = Alert.objects.get()
+        self.assertEqual(
+            (alert.alert_type, alert.status),
+            (AlertType.MONITOR_OFFLINE, AlertStatus.OPEN),
+        )
+        lines += self.run_line(plan, at(8, 2, 31), at(8, 4, 30))
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertStatus.RESOLVED)
+        self.assertEqual(alert.resolved_at, at(8, 4))
+        self.assertEqual(alert.resolve_note, "영상 다시 수신")
+        self.assertEqual(Alert.objects.count(), 1)
+        self.assertEqual(
+            self.job_minutes(), ["08:00", "08:01", "08:02", "08:03", "08:04"]
+        )
+        self.assertIn("감시 카메라: 영상 끊김 (구간 시작)", lines)
+        self.assertIn("감시 카메라: 영상 다시 들어옴 (구간 끝)", lines)
+
     def test_pause_ends_flow_without_alert(self):
         # TC-07: 점심에는 사진도 움직임도 없음 → 흐름 끝, 경보 없음, 영상 수신은 계속
         self.start_session()
@@ -219,8 +247,9 @@ class LineSimulatorTest(TestCase):
 
     @override_settings(DEBUG=True)
     def test_command_rejects_bad_window(self):
-        with self.assertRaises(CommandError):
-            call_command("simulate_line", "--pause", "1200", stdout=StringIO())
+        for option in ("--pause", "--gap", "--monitor-off"):
+            with self.subTest(option=option), self.assertRaises(CommandError):
+                call_command("simulate_line", option, "1200", stdout=StringIO())
 
     @override_settings(DEBUG=True)
     def test_command_writes_monitor_first_and_stops(self):

@@ -1,7 +1,7 @@
 """
 라인 시뮬레이터 (개발용). 모델이 없고 다른 앱을 부르기만 함 (이 앱을 부르는 앱은 없음)
 카메라 쪽만 흉내 냄: 검사 간격마다 검사 카메라 사진 1장 저장(12 문서 2장), 감시 카메라 값 갱신(5.8 2·3단계)
-검사 접수(PL-01 → 큐) · 경보 점검(PL-05)은 Celery Beat가 함 (settings CELERY_BEAT_SCHEDULE)
+검사 접수(PL-01 → 큐) · 경보 점검(PL-05) · 감시 카메라 판단(PL-08)은 Celery Beat가 함 (settings CELERY_BEAT_SCHEDULE)
 """
 
 import shutil
@@ -51,11 +51,13 @@ class LinePlan:
     """
     pauses: 라인 멈춤(점심). 사진 없음, 감시 카메라 영상은 오지만 움직임 없음 (TC-07)
     gaps: 커넥터 빠짐. 움직임은 있고 사진만 없음 → 검사 공백 경보 (TC-08)
+    monitor_offs: 감시 카메라 영상 끊김. 사진은 그대로, 감시 카메라 값을 쓰지 않음 → 끊김 경보 (TC-15)
     images: 돌려 쓸 사진. 비어 있으면 시각을 적은 회색 JPG를 만듦
     """
 
     pauses: list = field(default_factory=list)
     gaps: list = field(default_factory=list)
+    monitor_offs: list = field(default_factory=list)
     images: list = field(default_factory=list)
 
     def is_paused(self, now):
@@ -63,6 +65,9 @@ class LinePlan:
 
     def is_gap(self, now):
         return any(window.contains(now) for window in self.gaps)
+
+    def is_monitor_off(self, now):
+        return any(window.contains(now) for window in self.monitor_offs)
 
 
 def next_step(now):
@@ -93,7 +98,14 @@ def tick(plan, now):
     if number is not None and not (plan.is_paused(now) or plan.is_gap(now)):
         lines.append(f"사진 저장 {save_frame(plan, now, number)}")
     if now.second % settings.MONITOR_CHECK_SEC == 0:
-        lines += watch_monitor(plan, now)
+        before = now - timedelta(seconds=settings.MONITOR_CHECK_SEC)
+        if plan.is_monitor_off(now):
+            if not plan.is_monitor_off(before):
+                lines.append("감시 카메라: 영상 끊김 (구간 시작)")
+        else:
+            if plan.is_monitor_off(before):
+                lines.append("감시 카메라: 영상 다시 들어옴 (구간 끝)")
+            lines += watch_monitor(plan, now)
     return lines
 
 
@@ -122,8 +134,8 @@ def save_frame(plan, now, number):
 
 def watch_monitor(plan, now):
     """
-    감시 카메라 영상 1장을 받은 것으로 침 (PL-08 대신). 멈춤 구간만 움직임 없음
-    끊김 경보·자동 해소(5.8의 4~6단계)는 PL-08 몫이라 하지 않음
+    감시 카메라 영상 1장을 받은 것으로 침 (5.8의 2·3단계). 멈춤 구간만 움직임 없음
+    끊김 경보 · 자동 해소(4~6단계)는 Beat 감시 카메라 판단(alerts.watch_monitor_camera)이 함
     """
     monitor = Device.objects.filter(
         device_role=DeviceRole.MONITOR, is_active=True
