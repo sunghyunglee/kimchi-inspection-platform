@@ -12,6 +12,13 @@ services:
     tmpfs:
       - /tmp/worker-prometheus
 
+  # 4. AI 서버 (compose.yaml)에 시험 스위치 2개만 넘겨 줌. 값은 맨 위 .env, 없으면 0 = 꺼짐
+  # 모니터링 실험(AI 서버 느려짐 · AI 오류 잦아짐) 때만 켬. 켜져 있으면 AI 서버가 켜질 때 경고 로그 test.switch.on
+  ai-server:
+    environment:
+      AI_TEST_DELAY_MS: ${AI_TEST_DELAY_MS:-0}
+      AI_TEST_ERROR_RATE: ${AI_TEST_ERROR_RATE:-0}
+
   # 7. Prometheus: monitoring/prometheus.yml에 적은 주소에서 5초마다 지표를 가져와 저장 (2일 보관)
   prometheus:
     image: prom/prometheus:v3.5.0
