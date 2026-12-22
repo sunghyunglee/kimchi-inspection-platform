@@ -1,7 +1,7 @@
 """
 라인 시뮬레이터 (개발용). 모델이 없고 다른 앱을 부르기만 함 (이 앱을 부르는 앱은 없음)
 카메라 쪽: 매 분 정각 검사 카메라 사진 1장 저장(12 문서 2장), 감시 카메라 값 갱신(5.8 2·3단계)
-Beat 대신 쪽: 매 분 INSPECTION_JOB_OFFSET_SEC초에 검사 1회(PL-01~03), 매 분 30초에 경보 점검(PL-05)
+Beat 대신 쪽: 매 분 INSPECTION_JOB_OFFSET_SEC초에 검사 1회 접수(PL-01 → 큐), 매 분 30초에 경보 점검(PL-05)
 Celery Beat가 생기면(10번) Beat 대신 쪽만 걷어내고 카메라 쪽은 그대로 씀
 """
 
@@ -13,7 +13,8 @@ from apps.alerts.models import Alert, AlertStatus, AlertType
 from apps.alerts.services import check_alerts
 from apps.devices.models import Device, DeviceRole
 from apps.devices.services import update_monitor_motion
-from apps.inspections.services import create_inspection_job, run_inference
+from apps.inspections.services import create_inspection_job
+from apps.inspections.tasks import enqueue_inference
 from django.conf import settings
 from django.utils import timezone
 from PIL import Image, ImageDraw
@@ -140,7 +141,8 @@ def watch_monitor(plan, now):
 
 def run_inspection(now):
     """
-    Beat 대신: 검사 1회 (PL-01 요청 생성 → PL-02 AI 호출 → PL-03 정제). run_inspection_once와 같은 함수
+    Beat 대신: 검사 1회 접수 (PL-01 요청 생성 → 큐). run_inspection_once와 같은 함수
+    PL-02 AI 호출 · PL-03 정제는 Worker가 실행하므로 판정은 Worker 터미널 로그에 나옴
     """
     open_gaps = list(
         Alert.objects.filter(
@@ -157,11 +159,10 @@ def run_inspection(now):
             f"경보 {alert.id} 자동 해소: 검사 공백 "
             f"{gap_span(alert.gap_started_at, alert.gap_ended_at)}"
         )
-    event = run_inference(job.id)
-    if event:
-        lines.append(f"판정 {event.decision}: 검출 {event.detect_count}개")
+    task_id = enqueue_inference(job)
+    if task_id:
+        lines.append(f"큐에 넣음: task {task_id}")
     else:
-        job.refresh_from_db()
         lines.append(f"검사 실패: {job.error_message}")
     return lines
 
