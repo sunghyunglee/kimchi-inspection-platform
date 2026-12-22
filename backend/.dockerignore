@@ -1,0 +1,14 @@
+# 이미지에 넣지 않는 것 (빌드 폴더 = backend/)
+# 가상환경 · 캐시
+.venv/
+**/__pycache__/
+**/*.py[cod]
+# 비밀값 · PC 전용 설정: 컨테이너는 compose.yaml이 넘기는 환경변수만 씀
+.env
+# PC의 DB 파일 · 사진 · 모은 정적 파일: 컨테이너는 볼륨을 씀
+db.sqlite3
+media/
+staticfiles/
+# Celery Beat 일정 기록 · 로그
+celerybeat-schedule*
+*.log
