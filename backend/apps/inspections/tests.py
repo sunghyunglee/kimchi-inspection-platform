@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 import shutil
 import tempfile
 import uuid
@@ -17,6 +18,7 @@ from apps.analytics.services import close_day
 from apps.devices.models import Device, DeviceRole, DeviceType
 from celery.exceptions import SoftTimeLimitExceeded
 from config import celery_app
+from config.celery import expose_worker_metrics
 from django.conf import settings
 from django.core.management import CommandError, call_command
 from django.core.management.base import SystemCheckError
@@ -26,10 +28,12 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from kombu.exceptions import OperationalError
+from prometheus_client import REGISTRY
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from . import services, tasks
+from . import metrics, services, tasks
 from .checks import check_inspection_interval
 from .models import (
     Decision,
@@ -3532,3 +3536,164 @@ class BeatScheduleTest(SimpleTestCase):
         # runserver · 관리 명령이 켤 때 도는 점검에 등록돼 있음
         with self.assertRaises(SystemCheckError):
             call_command("check", stdout=StringIO(), stderr=StringIO())
+
+
+class PipelineMetricsTest(TestCase):
+    """
+    12번 모니터링 지표 (metrics.py): Worker가 세는 M01 · M02 · M04 · M06, /pipeline-metrics의 M03, Worker 9101
+    값은 Prometheus 기본 모음(REGISTRY)에서 테스트 전후 차이로 봄 (다른 테스트가 먼저 센 값이 있어도 됨)
+    """
+
+    fixtures = ["mock_model"]
+
+    @classmethod
+    def setUpTestData(cls):
+        worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        InspectionSession.objects.create(
+            started_by=worker,
+            started_at=timezone.make_aware(datetime(2026, 12, 10, 8, 0)),
+        )
+
+    def setUp(self):
+        media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, media)
+        override = override_settings(
+            MEDIA_ROOT=media,
+            FRAME_DIR=media / "frames",
+            AI_USE_MOCK=True,
+            AI_MOCK_SCHEDULE="",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        day_dir = media / "frames" / "2026" / "12" / "10"
+        day_dir.mkdir(parents=True)
+        (day_dir / "101600.jpg").write_bytes(b"jpg")
+        now = timezone.make_aware(datetime(2026, 12, 10, 10, 16, 5))
+        self.job = services.create_inspection_job(now=now).job
+
+    def snapshot(self):
+        def value(name, **labels):
+            return REGISTRY.get_sample_value(name, labels) or 0.0
+
+        finished = "kimchi_jobs_finished_total"
+        seconds = "kimchi_stage_duration_seconds_count"
+        return {
+            "queued": value("kimchi_jobs_queued_total"),
+            "success": value(finished, status="SUCCESS", reason="none"),
+            "time_limit": value(finished, status="FAILED", reason="time_limit"),
+            "queue": value(finished, status="FAILED", reason="queue"),
+            "queue_wait": value(seconds, stage="queue_wait"),
+            "end_to_end": value(seconds, stage="end_to_end"),
+        }
+
+    def changes(self, before):
+        # 전후로 달라진 지표만 {이름: 늘어난 수}
+        after = self.snapshot()
+        return {
+            key: after[key] - before[key] for key in after if after[key] != before[key]
+        }
+
+    def test_enqueue_counts_queued_and_finished(self):
+        # 접수 1 → 실행 → SUCCESS 1, 대기 · 전체 시간 1건씩 (테스트에서는 작업이 그 자리에서 실행)
+        before = self.snapshot()
+        tasks.enqueue_inference(self.job)
+        self.assertEqual(
+            self.changes(before),
+            {"queued": 1, "success": 1, "queue_wait": 1, "end_to_end": 1},
+        )
+
+    def test_second_delivery_counts_once(self):
+        # 같은 작업이 다시 와도(acks_late) 실행하지 않으므로 지표도 그대로
+        tasks.run_inference_task.apply(args=[self.job.id])
+        before = self.snapshot()
+        tasks.run_inference_task.apply(args=[self.job.id])
+        self.assertEqual(self.changes(before), {})
+
+    def test_time_limit_counts_failed_reason(self):
+        before = self.snapshot()
+        with mock.patch.object(
+            services, "call_predict", side_effect=SoftTimeLimitExceeded()
+        ):
+            tasks.run_inference_task.apply(args=[self.job.id])
+        self.assertEqual(
+            self.changes(before), {"time_limit": 1, "queue_wait": 1, "end_to_end": 1}
+        )
+
+    def test_queue_unavailable_counts_failed_without_wait(self):
+        # 큐에 못 넣은 요청: 접수로 치지 않고 FAILED queue, Worker가 시작하지 않아 대기 시간 없음
+        before = self.snapshot()
+        with mock.patch.object(
+            tasks.run_inference_task,
+            "delay",
+            side_effect=OperationalError("Connection refused"),
+        ):
+            tasks.enqueue_inference(self.job)
+        self.assertEqual(self.changes(before), {"queue": 1, "end_to_end": 1})
+
+    def test_fail_reason_groups(self):
+        # services · tasks의 오류 글 → 사유 5개, 목록에 없는 글은 other
+        for message, reason in (
+            ("queue unavailable", "queue"),
+            ("FastAPI timeout x4", "ai"),
+            ("FastAPI timeout x3, HTTP 500 x1", "ai"),
+            ("time limit", "time_limit"),
+            ("frame not found", "frame"),
+            ("invalid response", "response"),
+            ("unknown model_key", "response"),
+            ("unexpected error", "other"),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(metrics.fail_reason(message), reason)
+
+    def test_pipeline_metrics_reports_queue_depth(self):
+        client = mock.MagicMock()
+        client.__enter__.return_value.llen.return_value = 3
+        with mock.patch.object(metrics.Redis, "from_url", return_value=client):
+            response = self.client.get("/pipeline-metrics")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"kimchi_redis_queue_depth 3.0", response.content)
+        client.__enter__.return_value.llen.assert_called_once_with("celery")
+
+    def test_pipeline_metrics_503_when_redis_down(self):
+        client = mock.MagicMock()
+        client.__enter__.return_value.llen.side_effect = RedisConnectionError("refused")
+        with mock.patch.object(metrics.Redis, "from_url", return_value=client):
+            response = self.client.get("/pipeline-metrics")
+        self.assertEqual(response.status_code, 503)
+
+    def test_exporter_needs_multiproc_dir(self):
+        # PC 터미널에서 celery를 직접 켤 때(폴더 설정 없음)는 9101을 열지 않음
+        env = {k: v for k, v in os.environ.items() if k != "PROMETHEUS_MULTIPROC_DIR"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+            metrics, "start_http_server"
+        ) as start:
+            metrics.start_worker_exporter()
+        start.assert_not_called()
+
+    def test_exporter_starts_on_9101_with_log(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        with mock.patch.dict(
+            os.environ, {"PROMETHEUS_MULTIPROC_DIR": folder}
+        ), mock.patch.object(metrics, "start_http_server") as start, self.assertLogs(
+            "apps.inspections", "INFO"
+        ) as logs:
+            metrics.start_worker_exporter()
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0], 9101)
+        self.assertEqual([r.event for r in logs.records], ["metrics.exporter.started"])
+
+    def test_worker_ready_starts_exporter(self):
+        # config/celery.py: Worker가 준비되면(worker_ready) 지표 주소를 여는 함수를 부름
+        with mock.patch.object(metrics, "start_worker_exporter") as start:
+            expose_worker_metrics()
+        start.assert_called_once()

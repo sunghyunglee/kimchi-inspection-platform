@@ -1,3 +1,4 @@
+from apps.inspections.metrics import pipeline_metrics
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
@@ -14,6 +15,8 @@ urlpatterns = [
     path("accounts/", include("apps.accounts.page_urls")),
     path("", include("apps.inspections.page_urls")),
     path("", include("apps.devices.page_urls")),
+    # Prometheus 수집용 (12번 모니터링): Redis 큐 길이. 화면 · API 아님
+    path("pipeline-metrics", pipeline_metrics),
 ]
 
 if settings.DEBUG:

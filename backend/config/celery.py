@@ -6,7 +6,7 @@ Celery 앱: Worker · Beat가 이 앱으로 Django 설정(CELERY_*, Beat 일정 
 import os
 
 from celery import Celery
-from celery.signals import worker_init
+from celery.signals import worker_init, worker_ready
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 
@@ -26,3 +26,14 @@ def mark_worker_logs(**kwargs):
     from apps.common import logs
 
     logs.COMPONENT = "worker"
+
+
+@worker_ready.connect
+def expose_worker_metrics(**kwargs):
+    """
+    Worker가 작업을 받을 준비가 되면 9101에서 지표를 보여 줌 (12번 모니터링, 참고 자료 12-5 STEP 3)
+    프로세스 2개의 값을 합쳐 여는 일은 apps.inspections.metrics.start_worker_exporter
+    """
+    from apps.inspections import metrics
+
+    metrics.start_worker_exporter()
