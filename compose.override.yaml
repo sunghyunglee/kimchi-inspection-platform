@@ -3,6 +3,15 @@
 # 단, .env의 COMPOSE_FILE 줄(GPU판)을 켜면 자동으로 안 읽히므로 그 줄에 이 파일도 같이 적어 둠
 # PC 브라우저: Prometheus http://127.0.0.1:9090 · Grafana http://127.0.0.1:3000
 services:
+  # 2. Worker (compose.yaml)에 지표 설정 2가지만 덧붙임. 실행 명령 등 나머지는 compose.yaml 그대로
+  # 프로세스 2개(--concurrency=2)가 따로 센 값을 이 폴더에 파일로 쓰고, worker:9101에서 합쳐 보여 줌
+  worker:
+    environment:
+      PROMETHEUS_MULTIPROC_DIR: /tmp/worker-prometheus
+    # 메모리 폴더: 컨테이너를 켤 때마다 빈 폴더라 지난번 값 파일이 남지 않음 (자료의 rm -f *.db와 같은 일)
+    tmpfs:
+      - /tmp/worker-prometheus
+
   # 7. Prometheus: monitoring/prometheus.yml에 적은 주소에서 5초마다 지표를 가져와 저장 (2일 보관)
   prometheus:
     image: prom/prometheus:v3.5.0

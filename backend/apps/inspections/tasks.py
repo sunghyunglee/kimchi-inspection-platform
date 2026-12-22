@@ -1,7 +1,8 @@
 """
 Celery 작업: 검사 접수(PL-01, Beat 일정) · 검사 실행(PL-02 · 03, Worker)
 큐에는 요청 id만 넣고, 사진 경로 · 촬영 시각 · 카메라는 Worker가 요청 행에서 읽음 (12 문서 5.2)
-검사 일(요청 생성 · AI 호출 · 원천 저장 · 정제 · 실패 처리)은 services가 그대로 함. 여기서는 접수 · 실행 · 시간 제한 · 로그만
+검사 일(요청 생성 · AI 호출 · 원천 저장 · 정제 · 실패 처리)은 services가 그대로 함. 여기서는 접수 · 실행 · 시간 제한 · 로그 · 지표만
+지표(12번 모니터링): 접수 M01은 큐에 넣은 뒤, 완료 M02 · 대기 M04 · 전체 M06은 요청이 끝난 뒤 (metrics.py)
 """
 
 import logging
@@ -12,7 +13,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.utils import timezone
 from kombu.exceptions import OperationalError
 
-from . import services
+from . import metrics, services
 from .models import InspectionJob
 
 logger = logging.getLogger(__name__)
@@ -44,13 +45,16 @@ def run_inference_task(self, job_id):
     except SoftTimeLimitExceeded:
         # 끝난 요청(SUCCESS · FAILED)이면 fail_job이 그대로 둠
         services.fail_job(InspectionJob.objects.get(id=job_id), "time limit")
-    status = InspectionJob.objects.values_list("status", flat=True).get(id=job_id)
+    job = InspectionJob.objects.get(id=job_id)
+    # 이 작업이 시작한 요청만 지표에 셈 (같은 요청이 두 번 와도 1번만: 두 번째는 시작 시각이 이 작업보다 앞)
+    if job.started_at and job.started_at >= started_at:
+        metrics.record_finished(job)
     log_event(
         logger,
         "task.done",
         job_id=job_id,
         task_id=self.request.id,
-        status=status,
+        status=job.status,
         duration_ms=services.ms_between(started_at, timezone.now()),
     )
 
@@ -68,7 +72,9 @@ def enqueue_inference(job):
     except OperationalError:
         # Redis가 꺼졌거나 주소가 틀림 (Celery가 짧게 몇 번 다시 해 본 뒤에 남)
         services.fail_job(job, "queue unavailable")
+        metrics.record_finished(job)
         return None
+    metrics.record_queued()
     log_event(
         logger,
         "job.queued",
