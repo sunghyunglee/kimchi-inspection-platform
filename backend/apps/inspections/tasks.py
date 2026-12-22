@@ -1,7 +1,7 @@
 """
 Celery 작업 (PL-02 · 03을 Worker에서 실행)
 큐에는 요청 id만 넣고, 사진 경로 · 촬영 시각 · 카메라는 Worker가 요청 행에서 읽음 (12 문서 5.2)
-검사 일(AI 호출 · 원천 저장 · 정제 · 실패 처리)은 services.run_inference가 그대로 함. 여기서는 실행 · 시간 제한 · 로그만
+검사 일(AI 호출 · 원천 저장 · 정제 · 실패 처리)은 services.run_inference가 그대로 함. 여기서는 접수 · 실행 · 시간 제한 · 로그만
 """
 
 import logging
@@ -10,6 +10,7 @@ from apps.common.logs import log_event
 from celery import shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from django.utils import timezone
+from kombu.exceptions import OperationalError
 
 from . import services
 from .models import InspectionJob
@@ -40,3 +41,28 @@ def run_inference_task(self, job_id):
         status=status,
         duration_ms=services.ms_between(started_at, timezone.now()),
     )
+
+
+def enqueue_inference(job):
+    """
+    검사 요청 1건 접수: 요청 id를 큐에 넣음 → Worker가 run_inference_task로 실행
+    create_inspection_job이 요청 행을 커밋한 뒤에 부름 (Worker가 행을 바로 찾도록, 트랜잭션 안에서 부르지 않음)
+    큐(Redis)에 못 넣으면 요청을 FAILED "queue unavailable"로 닫음: 접수 성공으로 치지 않고 OK/NG도 만들지 않음
+    돌려주는 값: task id (못 넣으면 None)
+    """
+    started_at = timezone.now()
+    try:
+        task = run_inference_task.delay(job.id)
+    except OperationalError:
+        # Redis가 꺼졌거나 주소가 틀림 (Celery가 짧게 몇 번 다시 해 본 뒤에 남)
+        services.fail_job(job, "queue unavailable")
+        return None
+    log_event(
+        logger,
+        "job.queued",
+        job_id=job.id,
+        request_key=job.request_key,
+        task_id=task.id,
+        duration_ms=services.ms_between(started_at, timezone.now()),
+    )
+    return task.id

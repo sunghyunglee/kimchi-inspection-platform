@@ -219,3 +219,8 @@ LOGGING = {
     },
     "loggers": {"apps": {"handlers": ["console"], "level": "INFO", "propagate": False}},
 }
+
+# 테스트 중에는 Celery 작업을 큐(Redis) · Worker 없이 그 자리에서 바로 실행 (CI에 Redis 없음)
+# 작업 안 오류도 테스트에 그대로 올라오게 함. 큐에 못 넣는 경우는 테스트가 delay를 바꿔 끼워 확인
+CELERY_TASK_ALWAYS_EAGER = TESTING
+CELERY_TASK_EAGER_PROPAGATES = TESTING

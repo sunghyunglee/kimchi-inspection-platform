@@ -24,6 +24,7 @@ from django.db.models import ProtectedError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from kombu.exceptions import OperationalError
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -892,7 +893,8 @@ class CreateInspectionJobTest(TestCase):
         out = StringIO()
         call_command("run_inspection_once", stdout=out)
         self.assertIn("생성: 회차", out.getvalue())
-        self.assertIn("판정 OK: 검출 0개", out.getvalue())
+        # 큐에 넣고 끝남. 테스트에서는 작업이 그 자리에서 실행됨 (settings CELERY_TASK_ALWAYS_EAGER)
+        self.assertIn("큐에 넣음: task", out.getvalue())
         self.assertEqual(InspectionJob.objects.get().status, JobStatus.SUCCESS)
         self.assertEqual(RawInferenceLog.objects.count(), 1)
         self.assertEqual(InferenceEvent.objects.count(), 1)
@@ -3366,3 +3368,37 @@ class InferenceTaskTest(TestCase):
             ),
             (True, True, 1, 40, 45, True),
         )
+
+    def test_enqueue_logs_queued_with_task_id(self):
+        # 접수 = 요청 id를 큐에 넣음. 테스트에서는 작업이 그 자리에서 실행돼 job.queued가 맨 뒤
+        with self.assertLogs("apps.inspections", "INFO") as logs:
+            task_id = tasks.enqueue_inference(self.job)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, JobStatus.SUCCESS)
+        started, queued = logs.records[0], logs.records[-1]
+        self.assertEqual((started.event, queued.event), ("task.started", "job.queued"))
+        self.assertEqual(started.fields["task_id"], task_id)
+        self.assertEqual(
+            (queued.fields["job_id"], queued.fields["request_key"]),
+            (self.job.id, self.job.request_key),
+        )
+        self.assertEqual(queued.fields["task_id"], task_id)
+        self.assertIn("duration_ms", queued.fields)
+
+    def test_queue_unavailable_fails_job(self):
+        # 5-1 큐 등록 실패: Redis가 꺼져 있으면 delay가 OperationalError
+        # → 접수 성공으로 치지 않고 FAILED "queue unavailable", AI 호출 · 결과 없음
+        with mock.patch.object(
+            tasks.run_inference_task,
+            "delay",
+            side_effect=OperationalError("Connection refused"),
+        ), self.assertLogs("apps.inspections", "INFO") as logs:
+            self.assertIsNone(tasks.enqueue_inference(self.job))
+        self.job.refresh_from_db()
+        self.assertEqual(
+            (self.job.status, self.job.error_message),
+            (JobStatus.FAILED, "queue unavailable"),
+        )
+        self.assertEqual([r.event for r in logs.records], ["job.failed"])
+        self.assertFalse(RawInferenceLog.objects.filter(job=self.job).exists())
+        self.assertFalse(InferenceEvent.objects.filter(job=self.job).exists())
