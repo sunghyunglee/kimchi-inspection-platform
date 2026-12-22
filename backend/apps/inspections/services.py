@@ -100,11 +100,12 @@ def get_running_session():
     )
 
 
-def start_session(user):
+def start_session(user, interval_sec=None):
     """
     U-01 검사 시작: RUNNING 세션 INSERT, 커밋 후 session.changed
     검사 간격은 지금 설정값(INSPECTION_INTERVAL_SEC)을 세션에 저장
     → .env를 바꾸고 다시 켜면 다음 [검사 시작]부터 적용, 가동 중인 세션은 시작할 때 값 그대로
+    interval_sec: 부하 시험(simulator load_test)만 1초로 줌. 화면의 [검사 시작]은 주지 않음
     """
     running = get_running_session()
     if running:
@@ -112,7 +113,8 @@ def start_session(user):
     try:
         with transaction.atomic():
             session = InspectionSession.objects.create(
-                started_by=user, interval_sec=settings.INSPECTION_INTERVAL_SEC
+                started_by=user,
+                interval_sec=interval_sec or settings.INSPECTION_INTERVAL_SEC,
             )
             transaction.on_commit(lambda: broadcast_session_changed(session))
     except IntegrityError:

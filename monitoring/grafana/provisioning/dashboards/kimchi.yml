@@ -1,0 +1,15 @@
+# Grafana 대시보드: Grafana가 켜질 때 아래 폴더의 JSON 파일을 읽어 대시보드를 만듦
+# 대시보드 파일은 monitoring/grafana/dashboards/ (compose.override.yaml이 /etc/grafana/dashboards로 연결)
+# 화면에서 고쳐도 저장되지 않음 (파일이 기준). 바꾸려면 JSON 파일을 고친 뒤 30초 안에 저절로 다시 읽음
+apiVersion: 1
+
+providers:
+  - name: kimchi
+    type: file
+    # Grafana 첫 화면 Dashboards의 맨 위(General)에 놓음
+    folder: ""
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
