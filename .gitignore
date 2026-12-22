@@ -32,6 +32,9 @@ Thumbs.db
 # Logs
 *.log
 
+# Celery Beat 일정 기록 (celery beat가 실행한 폴더에 만듦)
+celerybeat-schedule*
+
 # AI models
 *.pt
 *.pth

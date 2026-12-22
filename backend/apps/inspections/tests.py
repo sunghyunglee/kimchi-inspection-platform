@@ -19,6 +19,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from config import celery_app
 from django.conf import settings
 from django.core.management import CommandError, call_command
+from django.core.management.base import SystemCheckError
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -29,6 +30,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from . import services, tasks
+from .checks import check_inspection_interval
 from .models import (
     Decision,
     DecisionCorrection,
@@ -598,6 +600,13 @@ class SessionAPITest(APITestCase):
         self.assertEqual(response.data["interval_sec"], 60)
         self.assertEqual(response.data["started_by"], self.worker.pk)
         self.assertEqual(response.data["started_by_name"], "김작업")
+
+    @override_settings(INSPECTION_INTERVAL_SEC=30)
+    def test_start_saves_interval_setting(self):
+        # 검사 간격은 [검사 시작] 때의 설정값으로 세션에 저장 (가동 중에 .env를 바꿔도 이 세션은 그대로)
+        response = self.client.post(self.start_url)
+        self.assertEqual(response.data["interval_sec"], 30)
+        self.assertEqual(InspectionSession.objects.get().interval_sec, 30)
         self.assertIsNone(response.data["ended_at"])
 
     def test_start_twice_returns_running_session(self):
@@ -790,6 +799,48 @@ class CreateInspectionJobTest(TestCase):
         self.put_frame("101600")
         result = services.create_inspection_job(now=self.now)
         self.assertEqual(result.job.scheduled_at, self.at(10, 16))
+
+    def test_half_written_frame_ignored(self):
+        # 카메라가 아직 쓰는 중인 사진(.part)은 고르지 않음. 다 쓰고 .jpg로 바뀌면 다음 실행에서 잡힘
+        (self.day_dir / "101600.jpg.part").write_bytes(b"jp")
+        result = services.create_inspection_job(now=self.now)
+        self.assertEqual(result.skip_reason, "새 사진이 없습니다.")
+
+    def test_round_start_60_is_minute_floor(self):
+        # 검사 간격 60초: 회차 = 분 단위 내림 (10-4 전과 같은 회차 · request_key)
+        for second in (0, 30, 59):
+            with self.subTest(second=second):
+                rounded = services.round_start(self.session, self.at(10, 15, second))
+                # 시각과 표기(시간대)가 같아야 request_key도 같음
+                self.assertEqual(rounded.isoformat(), self.at(10, 15).isoformat())
+
+    def test_round_start_follows_interval(self):
+        # 회차 = 세션 시작 분 + 검사 간격의 배수 (시작 08:01:20, 90초 → 08:01:00, 08:02:30, 08:04:00 ...)
+        self.session.started_at = self.at(8, 1, 20)
+        self.session.interval_sec = 90
+        for captured, expected in (
+            (self.at(8, 1, 20), self.at(8, 1)),
+            (self.at(8, 3, 59), self.at(8, 2, 30)),
+            (self.at(8, 4), self.at(8, 4)),
+        ):
+            with self.subTest(captured=captured):
+                self.assertEqual(services.round_start(self.session, captured), expected)
+
+    def test_interval_30_makes_two_rounds_a_minute(self):
+        # 검사 간격 30초: 10:15:00 · 10:15:30 사진이 회차 2개, request_key도 2개
+        InspectionSession.objects.filter(pk=self.session.pk).update(interval_sec=30)
+        self.put_frame("101500")
+        first = services.create_inspection_job(now=self.at(10, 15, 5)).job
+        self.put_frame("101530")
+        second = services.create_inspection_job(now=self.at(10, 15, 35)).job
+        self.assertEqual(
+            [first.scheduled_at, second.scheduled_at],
+            [self.at(10, 15), self.at(10, 15, 30)],
+        )
+        self.assertNotEqual(first.request_key, second.request_key)
+        # 다음은 10:16:00 회차부터: 10:15:30 사진을 다시 고르지 않음
+        result = services.create_inspection_job(now=self.at(10, 15, 40))
+        self.assertEqual(result.skip_reason, "새 사진이 없습니다.")
 
     def test_same_round_twice_rejected(self):
         # TC-05 ①: 같은 회차 요청 생성이 동시에 두 번 돌아도 요청 1건
@@ -3211,15 +3262,11 @@ class PipelineLogTest(TestCase):
         self.assertEqual(failed["status"], JobStatus.FAILED)
         self.assertEqual(failed["error"], "FastAPI timeout x4")
 
-    def test_no_camera_warns(self):
+    def test_no_camera_skips_without_log(self):
+        # Beat가 몇 초마다 부르므로 요청 생성은 조용히 건너뜀 (경고는 경보 점검이 1분에 1번)
         Device.objects.filter(pk=self.camera.pk).update(is_active=False)
-        with self.assertLogs("apps.inspections.services", "WARNING") as logs:
+        with self.assertNoLogs("apps.inspections.services", "WARNING"):
             self.assertIsNone(self.create_job())
-        [record] = logs.records
-        self.assertEqual(record.event, "job.skipped")
-        self.assertEqual(
-            record.fields["error"], "사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)"
-        )
 
     def test_save_conflicts_warn(self):
         # 8번에서 미룬 저장 충돌 3곳: 동작은 그대로(조용히 건너뜀) 두고 경고 1줄만 더함
@@ -3385,6 +3432,20 @@ class InferenceTaskTest(TestCase):
         self.assertEqual(queued.fields["task_id"], task_id)
         self.assertIn("duration_ms", queued.fields)
 
+    def test_beat_task_creates_and_enqueues(self):
+        # Beat 작업 1번 = 새 회차 사진으로 요청 생성 → 큐 (테스트에서는 작업이 그 자리에서 실행)
+        now = timezone.localtime()
+        frame_dir = settings.FRAME_DIR / now.strftime("%Y/%m/%d")
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        (frame_dir / f"{now:%H%M%S}.jpg").write_bytes(b"jpg")
+        tasks.create_inspection_job_task.apply()
+        job = InspectionJob.objects.latest("scheduled_at")
+        self.assertNotEqual(job, self.job)
+        self.assertEqual(job.status, JobStatus.SUCCESS)
+        # 새 사진이 없으면 아무것도 하지 않음
+        tasks.create_inspection_job_task.apply()
+        self.assertEqual(InspectionJob.objects.count(), 2)
+
     def test_queue_unavailable_fails_job(self):
         # 5-1 큐 등록 실패: Redis가 꺼져 있으면 delay가 OperationalError
         # → 접수 성공으로 치지 않고 FAILED "queue unavailable", AI 호출 · 결과 없음
@@ -3402,3 +3463,48 @@ class InferenceTaskTest(TestCase):
         self.assertEqual([r.event for r in logs.records], ["job.failed"])
         self.assertFalse(RawInferenceLog.objects.filter(job=self.job).exists())
         self.assertFalse(InferenceEvent.objects.filter(job=self.job).exists())
+
+
+class BeatScheduleTest(SimpleTestCase):
+    """
+    Celery Beat 일정 (12 문서 9장)과 검사 간격 설정값 확인 (켤 때)
+    """
+
+    def test_beat_schedule_points_to_registered_tasks(self):
+        # Worker가 켜질 때처럼 각 앱의 tasks.py를 찾아 등록한 뒤, 일정 2개가 그 작업을 가리키는지
+        celery_app.loader.import_default_modules()
+        schedule = celery_app.conf.beat_schedule
+        self.assertEqual(
+            {entry["task"]: entry["schedule"] for entry in schedule.values()},
+            {
+                "apps.inspections.tasks.create_inspection_job_task": 5,
+                "apps.alerts.tasks.check_alerts_task": 60,
+            },
+        )
+        for entry in schedule.values():
+            self.assertIn(entry["task"], celery_app.tasks)
+            # Worker가 늦게 받으면 밀린 것은 버림
+            self.assertEqual(entry["options"]["expires"], entry["schedule"])
+
+    def test_interval_check(self):
+        # 0 이하는 오류(켜지 않음), 30초 미만은 주의, 그 밖은 조용히
+        for interval, expected in (
+            (60, []),
+            (30, []),
+            (29, ["inspections.W001"]),
+            (0, ["inspections.E001"]),
+            (-5, ["inspections.E001"]),
+        ):
+            with self.subTest(interval=interval), override_settings(
+                INSPECTION_INTERVAL_SEC=interval
+            ):
+                self.assertEqual(
+                    [message.id for message in check_inspection_interval(None)],
+                    expected,
+                )
+
+    @override_settings(INSPECTION_INTERVAL_SEC=0)
+    def test_bad_interval_stops_startup(self):
+        # runserver · 관리 명령이 켤 때 도는 점검에 등록돼 있음
+        with self.assertRaises(SystemCheckError):
+            call_command("check", stdout=StringIO(), stderr=StringIO())

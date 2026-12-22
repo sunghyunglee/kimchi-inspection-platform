@@ -4,9 +4,11 @@
 (결과 · 재검수 · 요청 저장과 한 트랜잭션이라서)
 """
 
+import logging
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from apps.common.logs import log_event
 from apps.devices.models import Device, DeviceRole
 from apps.inspections.models import InspectionJob, JobStatus
 from apps.inspections.services import (
@@ -24,6 +26,8 @@ from rest_framework import status
 from rest_framework.exceptions import APIException
 
 from .models import Alert, AlertStatus, AlertType
+
+logger = logging.getLogger(__name__)
 
 
 class AlertResolveRejected(APIException):
@@ -49,7 +53,7 @@ class AlertCheckResult:
 
 def check_alerts(now=None):
     """
-    PL-05 경보 점검 · 멈춘 요청 정리 (Celery 단계 전까지 관리 명령 check_alerts_once로 1번씩 실행)
+    PL-05 경보 점검 · 멈춘 요청 정리 (Beat가 ALERT_CHECK_SEC마다, 손으로는 check_alerts_once)
     경보 판단은 가동 중 세션이 있을 때만 하고, 멈춘 요청 정리는 항상 함
     """
     now = now or timezone.now()
@@ -62,10 +66,17 @@ def check_alerts(now=None):
         result.skip_reason = "가동 중인 검사가 없습니다."
     elif inspection is None or monitor is None:
         result.skip_reason = "사용 중인 검사 카메라 또는 감시 카메라가 없습니다."
+        # 가동 중인데 카메라 지정이 빠짐: 검사 접수도 건너뛰므로 여기서 1분에 1번 알림
+        log_event(
+            logger,
+            "alert_check.skipped",
+            logging.WARNING,
+            error="사용 중인 검사 카메라 또는 감시 카메라가 없습니다 (FR-03 설정 누락)",
+        )
     else:
         for alert in (
             check_inspection_gap(session, inspection, monitor, now),
-            check_monitor_camera(inspection, monitor, now),
+            check_monitor_camera(session, inspection, monitor, now),
         ):
             if alert:
                 result.opened.append(alert)
@@ -111,12 +122,19 @@ def check_inspection_gap(session, inspection, monitor, now):
     )
 
 
-def check_monitor_camera(inspection, monitor, now):
+def check_monitor_camera(session, inspection, monitor, now):
     """
     감시 카메라 점검 (BR-19): 검사 사진은 들어오는데 감시 카메라 움직임이 5분 이상 없음
+    "검사 사진이 들어오는 중" = 마지막 수신이 60초(FLOW_WINDOW_SEC)와 (검사 간격 + 접수 주기) 중 긴 것 안
+    → 검사 간격이 60초보다 길어도 사진과 사진 사이에 판단을 건너뛰지 않음
     기준 시각 = max(마지막 움직임, 마지막 끊김 경보 해소). 둘 다 없으면(기록 없음) 판단하지 않음
     """
-    window = timedelta(seconds=settings.FLOW_WINDOW_SEC)
+    window = timedelta(
+        seconds=max(
+            settings.FLOW_WINDOW_SEC,
+            session.interval_sec + settings.INSPECTION_CHECK_SEC,
+        )
+    )
     if inspection.last_seen_at is None or inspection.last_seen_at < now - window:
         return None
     offline = Alert.objects.filter(device=monitor, alert_type=AlertType.MONITOR_OFFLINE)
@@ -141,7 +159,8 @@ def check_monitor_camera(inspection, monitor, now):
 
 def open_alert(device, alert_type, message, gap_started_at=None):
     """
-    경보 1건 생성. 같은 장치·종류의 OPEN 경보가 이미 있으면 CK-20에 걸려 만들지 않음
+    경보 점검이 여는 경보 1건 (검사 공백 · 감시 카메라 점검)
+    같은 장치·종류의 OPEN 경보가 이미 있으면 CK-20에 걸려 만들지 않음
     """
     try:
         with transaction.atomic():
@@ -154,6 +173,15 @@ def open_alert(device, alert_type, message, gap_started_at=None):
             transaction.on_commit(lambda: broadcast_alert_opened(alert))
     except IntegrityError:
         return None
+    log_event(
+        logger,
+        "alert.opened",
+        logging.WARNING,
+        alert_id=alert.id,
+        alert_type=alert_type,
+        device_code=device.device_code,
+        gap_started_at=gap_started_at,
+    )
     return alert
 
 

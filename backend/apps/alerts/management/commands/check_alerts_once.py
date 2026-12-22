@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand
 
 class Command(BaseCommand):
     """
-    경보 점검 1회 실행 (Celery 단계 전까지 1분마다 실행을 대신함, PL-05)
+    경보 점검 1회를 손으로 (Beat가 ALERT_CHECK_SEC마다 하는 일과 같음: tasks.check_alerts_task, PL-05)
     """
 
     help = "경보 점검 1회: 검사 공백·감시 카메라 점검 경보, 멈춘 요청 정리"

@@ -1,6 +1,6 @@
 """
-Celery 앱: Worker가 이 앱으로 Django 설정(CELERY_*)과 각 앱의 tasks.py를 찾는다
-실행 (backend 폴더에서): celery -A config worker -l info
+Celery 앱: Worker · Beat가 이 앱으로 Django 설정(CELERY_*, Beat 일정 포함)과 각 앱의 tasks.py를 찾는다
+실행 (backend 폴더에서, 터미널 따로): celery -A config worker -l info / celery -A config beat -l info
 """
 
 import os

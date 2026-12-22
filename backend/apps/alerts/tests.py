@@ -21,7 +21,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from . import services
+from . import services, tasks
 from .models import Alert, AlertStatus, AlertType
 
 
@@ -308,6 +308,54 @@ class CheckAlertsTest(TestCase):
         self.assertEqual(alert.alert_type, AlertType.MONITOR_CHECK)
         self.assertEqual(alert.device, self.monitor)
         self.assertEqual(alert.message, "감시 카메라 점검: 움직임 5분 없음")
+
+    def test_monitor_check_follows_long_interval(self, broadcast):
+        # 마지막 사진 수신 70초 전: 검사 간격 60초면 사진이 끊긴 것으로 보고 건너뜀,
+        # 90초면 다음 사진 전이라 "들어오는 중"으로 보고 점검 (기준 = max(60초, 간격 + 접수 주기 5초))
+        self.set_inspection(last_seen_at=self.at(13, 3, 50))
+        self.set_monitor(last_motion_at=self.at(12, 59), motion_started_at=None)
+        self.assertEqual(services.check_alerts(now=self.at(13, 5)).opened, [])
+        InspectionSession.objects.filter(pk=self.session.pk).update(interval_sec=90)
+        result = services.check_alerts(now=self.at(13, 5))
+        self.assertEqual(
+            [alert.alert_type for alert in result.opened], [AlertType.MONITOR_CHECK]
+        )
+
+    def test_alert_opened_logged(self, broadcast):
+        with self.assertLogs("apps.alerts", "INFO") as logs:
+            alert = services.check_alerts(now=self.at(13, 5)).opened[0]
+        [record] = logs.records
+        self.assertEqual((record.event, record.levelname), ("alert.opened", "WARNING"))
+        self.assertEqual(
+            (
+                record.fields["alert_id"],
+                record.fields["alert_type"],
+                record.fields["device_code"],
+                record.fields["gap_started_at"],
+            ),
+            (alert.id, AlertType.INSPECTION_GAP, "CAM-01", self.at(13, 0)),
+        )
+
+    def test_missing_camera_warns(self, broadcast):
+        # 가동 중인데 카메라 지정이 빠짐: 검사 접수는 조용히 건너뛰고, 경보 점검이 1분에 1번 경고
+        Device.objects.filter(pk=self.inspection.pk).update(is_active=False)
+        with self.assertLogs("apps.alerts", "WARNING") as logs:
+            services.check_alerts(now=self.at(13, 5))
+        [record] = logs.records
+        self.assertEqual(record.event, "alert_check.skipped")
+        self.assertEqual(
+            record.fields["error"],
+            "사용 중인 검사 카메라 또는 감시 카메라가 없습니다 (FR-03 설정 누락)",
+        )
+
+    def test_beat_task_runs_check(self, broadcast):
+        # Beat 작업 1번 = check_alerts 1번 (테스트에서는 작업이 그 자리에서 실행)
+        job = self.make_job(
+            JobStatus.PENDING, created_at=timezone.now() - timedelta(minutes=3)
+        )
+        tasks.check_alerts_task.apply()
+        job.refresh_from_db()
+        self.assertEqual(job.status, JobStatus.FAILED)
 
     def test_monitor_check_counts_from_offline_resolved(self, broadcast):
         self.set_inspection(last_seen_at=self.at(13, 4, 40))
