@@ -299,6 +299,17 @@ def create_inspection_job(now=None):
         scheduled_at=job.scheduled_at,
         frame_ref=job.frame_ref,
     )
+    if gap:
+        # 이 사진으로 검사 공백 경보가 자동 해소됨 (어느 요청이 닫았는지 request_key로)
+        log_event(
+            logger,
+            "alert.resolved",
+            alert_id=gap.id,
+            alert_type=gap.alert_type,
+            device_code=camera.device_code,
+            request_key=job.request_key,
+            gap_ended_at=gap.gap_ended_at,
+        )
     return JobCreateResult(job=job)
 
 

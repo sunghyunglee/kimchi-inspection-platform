@@ -874,6 +874,29 @@ class CreateInspectionJobTest(TestCase):
         self.assertIsNone(gap.resolved_by)
         self.assertEqual(len(callbacks), 2)
 
+    def test_gap_resolved_logged(self):
+        # 사진으로 검사 공백이 닫히면 요청 줄 다음에 alert.resolved 1줄 (같은 request_key)
+        gap = Alert.objects.create(
+            device=self.camera,
+            alert_type=AlertType.INSPECTION_GAP,
+            message="검사 공백: 검사 카메라를 확인하세요",
+            gap_started_at=self.at(10, 5),
+        )
+        self.put_frame("101600")
+        with self.assertLogs("apps.inspections.services", "INFO") as logs:
+            job = services.create_inspection_job(now=self.now).job
+        self.assertEqual(
+            [(r.event, r.levelname) for r in logs.records],
+            [("job.created", "INFO"), ("alert.resolved", "INFO")],
+        )
+        fields = logs.records[1].fields
+        self.assertEqual(
+            (fields["alert_id"], fields["alert_type"], fields["device_code"]),
+            (gap.id, AlertType.INSPECTION_GAP, self.camera.device_code),
+        )
+        self.assertEqual(fields["request_key"], job.request_key)
+        self.assertEqual(fields["gap_ended_at"], self.at(10, 16))
+
     def test_gap_alert_opened_after_photo_resolved(self):
         # CK-14: 경보가 열리기 전에 찍힌 사진이 들어와도 공백 끝은 공백 시작보다 이르지 않음
         # 10:16:00 사진 → 공백 시작 10:16:40으로 경보가 열림 → 10:17:05 처리

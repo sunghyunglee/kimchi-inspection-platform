@@ -251,6 +251,8 @@ LOGGING = {
         # 검사 1건의 시작 · 끝은 우리 줄(task.started · task.done)이 task_id와 함께 남김. 실패 · 경고 줄은 그대로
         "celery.worker.strategy": {"level": "WARNING"},
         "celery.app.trace": {"level": "WARNING"},
+        # Beat가 일을 보낼 때마다 찍는 "Sending due task" 줄도 끔 (1분에 19줄). 일은 그대로 보내고 오류 줄은 보임
+        "celery.beat": {"level": "WARNING"},
     },
 }
 
