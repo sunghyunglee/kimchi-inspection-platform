@@ -102,14 +102,18 @@ def get_running_session():
 
 def start_session(user):
     """
-    U-01 검사 시작: RUNNING 세션 INSERT (검사 주기 60초 기본값), 커밋 후 session.changed
+    U-01 검사 시작: RUNNING 세션 INSERT, 커밋 후 session.changed
+    검사 간격은 지금 설정값(INSPECTION_INTERVAL_SEC)을 세션에 저장
+    → .env를 바꾸고 다시 켜면 다음 [검사 시작]부터 적용, 가동 중인 세션은 시작할 때 값 그대로
     """
     running = get_running_session()
     if running:
         raise SessionAlreadyRunning(running)
     try:
         with transaction.atomic():
-            session = InspectionSession.objects.create(started_by=user)
+            session = InspectionSession.objects.create(
+                started_by=user, interval_sec=settings.INSPECTION_INTERVAL_SEC
+            )
             transaction.on_commit(lambda: broadcast_session_changed(session))
     except IntegrityError:
         # [검사 시작] 연타로 두 요청이 동시에 들어와 CK-06에 걸린 경우 (TC-05)
@@ -155,9 +159,21 @@ class JobCreateResult:
     skip_reason: str = ""
 
 
+def round_start(session, at):
+    """
+    BR-16 회차 칸: at이 속한 회차의 시작 시각
+    회차 = 세션 시작 분(초 버림) + 검사 간격의 배수. 검사 간격 60초면 분 단위 내림과 같음
+    at에서 남는 만큼 빼서 at의 시간대 표기를 그대로 둠 → request_key(회차 시각 글자)가 10-4 전과 같음
+    화면의 못 찍은 회차 계산(static/js/inspection.js missedRounds)도 같은 기준
+    """
+    base = session.started_at.replace(second=0, microsecond=0)
+    step = timedelta(seconds=session.interval_sec)
+    return at - (at - base) % step
+
+
 def next_round_start(session):
     """
-    사진을 고르는 기준 시각 = 이 세션 마지막 요청 회차 + 검사 주기 (첫 요청이면 세션 시작 회차)
+    사진을 고르는 기준 시각 = 이 세션 마지막 요청 회차 + 검사 간격 (첫 요청이면 세션 시작 회차)
     카메라 수신 시각(last_seen_at)과 비교하지 않음: 실행이 사진 저장보다 먼저 돌아도
     회차가 빠지지 않고, 늦게 저장된 사진은 다음 실행에서 잡힘
     """
@@ -168,7 +184,7 @@ def next_round_start(session):
         .first()
     )
     if last is None:
-        return session.started_at.replace(second=0, microsecond=0)
+        return round_start(session, session.started_at)
     return last + timedelta(seconds=session.interval_sec)
 
 
@@ -214,12 +230,7 @@ def create_inspection_job(now=None):
         device_role=DeviceRole.INSPECTION, is_active=True
     ).first()
     if camera is None:
-        log_event(
-            logger,
-            "job.skipped",
-            logging.WARNING,
-            error="사용 중인 검사 카메라가 없습니다 (FR-03 설정 누락)",
-        )
+        # Beat가 몇 초마다 부르므로 여기서는 로그를 남기지 않음 (경고는 경보 점검이 1분에 1번)
         return JobCreateResult(skip_reason="사용 중인 검사 카메라가 없습니다.")
     frame = find_latest_frame(since=next_round_start(session), now=now)
     if frame is None:
@@ -227,7 +238,7 @@ def create_inspection_job(now=None):
         return JobCreateResult(skip_reason="새 사진이 없습니다.")
 
     path, captured_at = frame
-    scheduled_at = captured_at.replace(second=0, microsecond=0)
+    scheduled_at = round_start(session, captured_at)
     try:
         with transaction.atomic():
             camera.last_seen_at = now
@@ -798,7 +809,7 @@ def inspection_detail_history():
 def filter_inspection_history(queryset, filters):
     """
     기간(from·to, 촬영 날짜 BR-13), AI 판정(검사 실패 FAILED 포함), 최종 판정으로 거름
-    회차시각은 촬영 시각을 분 단위로 내린 값이라 날짜가 같고, 검사 실패 줄에도 있어 이 칸으로 거름
+    회차시각은 촬영 시각을 회차 칸(검사 간격) 시작으로 내린 값이라 날짜가 같고, 검사 실패 줄에도 있어 이 칸으로 거름
     """
     if filters.get("from"):
         queryset = queryset.filter(scheduled_at__date__gte=filters["from"])

@@ -159,9 +159,11 @@ MONITOR_NO_MOTION_MIN = 5
 FLOW_WINDOW_SEC = 60
 STALE_JOB_MIN = 2
 
-# 주기 작업 시각 (12 문서 9장). 검사는 매 분 정각 + 몇 초(카메라가 정각 사진을 저장한 뒤), 감시 카메라 판단 주기(초)
-# 지금은 라인 시뮬레이터가 읽음. Celery Beat 일정은 10번에서
-INSPECTION_JOB_OFFSET_SEC = 5
+# 검사 간격(초) = 검사 카메라가 사진 1장을 찍는 간격 = 회차 1칸 (BR-16). 없으면 60
+# .env 한 줄을 바꾸고 다시 켜면 다음 [검사 시작]부터 적용 (가동 중인 세션은 시작할 때 값 그대로)
+# 0 이하는 켤 때 거절, 30 미만은 주의 한 줄 (inspections/checks.py)
+INSPECTION_INTERVAL_SEC = env.int("INSPECTION_INTERVAL_SEC", default=60)
+# 감시 카메라 판단 주기(초). 실제 감시 카메라가 없어서 지금은 라인 시뮬레이터가 읽음 (PL-08)
 MONITOR_CHECK_SEC = 10
 
 # 마감 집계 (PL-06). 같은 날짜 마감 잠금을 기다리는 최대 시간(초), 넘으면 409 (12 문서 9장)
@@ -180,6 +182,24 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 # soft를 넘으면 요청을 FAILED "time limit"으로 닫고, 강제 제한을 넘으면 Worker가 작업을 끊음 (남은 요청은 STALE_JOB_MIN이 정리)
 CELERY_TASK_SOFT_TIME_LIMIT = 40
 CELERY_TASK_TIME_LIMIT = 45
+
+# Celery Beat 일정 (12 문서 9장): Beat는 정해진 때에 작업을 큐에 넣기만 하고, 실행은 Worker가 함
+# 검사 접수: INSPECTION_CHECK_SEC마다 새 회차 사진이 있는지 봄. 검사 간격을 바꿔도 이 주기는 그대로
+# 경보 점검: ALERT_CHECK_SEC마다. 둘 다 Worker가 늦게 받으면 밀린 것은 버림 (expires, 다음 차례가 곧 옴)
+INSPECTION_CHECK_SEC = 5
+ALERT_CHECK_SEC = 60
+CELERY_BEAT_SCHEDULE = {
+    "create-inspection-job": {
+        "task": "apps.inspections.tasks.create_inspection_job_task",
+        "schedule": INSPECTION_CHECK_SEC,
+        "options": {"expires": INSPECTION_CHECK_SEC},
+    },
+    "check-alerts": {
+        "task": "apps.alerts.tasks.check_alerts_task",
+        "schedule": ALERT_CHECK_SEC,
+        "options": {"expires": ALERT_CHECK_SEC},
+    },
+}
 
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
@@ -217,7 +237,13 @@ LOGGING = {
             "level": "CRITICAL" if TESTING else "INFO",
         }
     },
-    "loggers": {"apps": {"handlers": ["console"], "level": "INFO", "propagate": False}},
+    "loggers": {
+        "apps": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        # Celery가 작업마다 찍는 받음 · 끝남 줄은 끔 (Beat가 5초마다 넣는 접수 작업으로 Worker 터미널이 덮임)
+        # 검사 1건의 시작 · 끝은 우리 줄(task.started · task.done)이 task_id와 함께 남김. 실패 · 경고 줄은 그대로
+        "celery.worker.strategy": {"level": "WARNING"},
+        "celery.app.trace": {"level": "WARNING"},
+    },
 }
 
 # 테스트 중에는 Celery 작업을 큐(Redis) · Worker 없이 그 자리에서 바로 실행 (CI에 Redis 없음)

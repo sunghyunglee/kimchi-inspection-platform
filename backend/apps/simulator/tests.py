@@ -6,8 +6,12 @@ from pathlib import Path
 
 from apps.accounts.models import User
 from apps.alerts.models import Alert, AlertStatus, AlertType
+from apps.alerts.services import check_alerts
 from apps.devices.models import Device, DeviceRole, DeviceType
 from apps.inspections.models import InspectionJob, InspectionSession, JobStatus
+from apps.inspections.services import create_inspection_job
+from apps.inspections.tasks import enqueue_inference
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -33,23 +37,25 @@ class WindowTest(SimpleTestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 services.parse_window(text)
 
-    def test_gap_span_shows_date_across_days(self):
-        self.assertEqual(services.gap_span(at(8, 2), at(8, 8)), "08:02:00~08:08:00")
-        next_day = at(8, 8) + timedelta(days=1)
+    def test_next_step_is_next_second(self):
         self.assertEqual(
-            services.gap_span(at(19, 32), next_day), "12-01 19:32:00~12-02 08:08:00"
+            services.next_step(at(8, 0, 3) + timedelta(microseconds=500)), at(8, 0, 4)
         )
+        self.assertEqual(services.next_step(at(8, 0, 5)), at(8, 0, 6))
 
-    def test_next_step_is_next_five_seconds(self):
-        self.assertEqual(
-            services.next_step(at(8, 0, 3) + timedelta(microseconds=500)), at(8, 0, 5)
-        )
-        self.assertEqual(services.next_step(at(8, 0, 5)), at(8, 0, 10))
+    def test_photo_on_interval(self):
+        # 사진 자리 = 0시부터 검사 간격 단위. 60초면 매 분 정각(08:00 = 480번), 30초면 0초 · 30초
+        self.assertEqual(services.photo_number(at(8, 0)), 480)
+        self.assertIsNone(services.photo_number(at(8, 0, 30)))
+        with override_settings(INSPECTION_INTERVAL_SEC=30):
+            self.assertEqual(services.photo_number(at(8, 0, 30)), 961)
+            self.assertIsNone(services.photo_number(at(8, 0, 31)))
 
 
 class LineSimulatorTest(TestCase):
     """
-    tick(now)을 지난 고정 날짜로 5초씩 돌림 (sleep 없음, 사진 폴더는 임시 폴더)
+    tick(now)을 지난 고정 날짜로 1초씩 돌림 (sleep 없음, 사진 폴더는 임시 폴더)
+    검사 접수 · 경보 점검은 Beat 작업과 같은 함수를 시각만 정해서 부름 (Worker는 테스트 설정으로 그 자리에서 실행)
     """
 
     fixtures = ["mock_model"]
@@ -92,11 +98,20 @@ class LineSimulatorTest(TestCase):
             started_by=self.worker, started_at=at(8, 0)
         )
 
-    def run_line(self, plan, start, end):
+    def run_line(self, plan, start, end, beat=True):
+        """
+        start~end를 1초씩: 카메라(tick) + Beat 대신 검사 접수(INSPECTION_CHECK_SEC마다) · 경보 점검(매 분 30초)
+        """
         lines = []
         now = start
         while now <= end:
             lines += services.tick(plan, now)
+            if beat and now.second % settings.INSPECTION_CHECK_SEC == 0:
+                result = create_inspection_job(now=now)
+                if result.job:
+                    enqueue_inference(result.job)
+            if beat and now.second == 30:
+                check_alerts(now=now)
             now += timedelta(seconds=services.STEP_SEC)
         return lines
 
@@ -107,18 +122,24 @@ class LineSimulatorTest(TestCase):
         ]
 
     def test_frame_saved_on_the_minute(self):
-        plan = services.LinePlan(run_jobs=False)
-        services.tick(plan, at(8, 0))
-        services.tick(plan, at(8, 0, 5))
+        # 검사 간격 60초 = 매 분 정각. 다 쓴 뒤 이름을 바꾸므로 .part 파일이 남지 않음
+        self.run_line(services.LinePlan(), at(8, 0), at(8, 0, 59), beat=False)
         self.assertEqual([p.name for p in self.day_dir.iterdir()], ["080000.jpg"])
         with Image.open(self.day_dir / "080000.jpg") as image:
             self.assertEqual(image.format, "JPEG")
+
+    @override_settings(INSPECTION_INTERVAL_SEC=30)
+    def test_frame_every_interval(self):
+        self.run_line(services.LinePlan(), at(8, 0), at(8, 1), beat=False)
+        self.assertEqual(
+            sorted(p.name for p in self.day_dir.iterdir()),
+            ["080000.jpg", "080030.jpg", "080100.jpg"],
+        )
 
     def test_no_frame_in_pause_or_gap(self):
         plan = services.LinePlan(
             pauses=[services.parse_window("12:00-13:00")],
             gaps=[services.parse_window("13:00-13:15")],
-            run_jobs=False,
         )
         for now in (at(12, 30), at(13, 5), at(13, 15)):
             services.tick(plan, now)
@@ -129,17 +150,17 @@ class LineSimulatorTest(TestCase):
         source.mkdir()
         (source / "a.jpg").write_bytes(b"a")
         (source / "b.jpg").write_bytes(b"b")
-        plan = services.LinePlan(images=sorted(source.glob("*.jpg")), run_jobs=False)
+        plan = services.LinePlan(images=sorted(source.glob("*.jpg")))
         services.tick(plan, at(8, 0))
         services.tick(plan, at(8, 1))
         # 분 번호(08:00 = 480)로 돌려 씀
         self.assertEqual((self.day_dir / "080000.jpg").read_bytes(), b"a")
         self.assertEqual((self.day_dir / "080100.jpg").read_bytes(), b"b")
 
-    def test_no_jobs_keeps_camera_only(self):
+    def test_camera_only(self):
+        # 시뮬레이터는 사진 · 감시 카메라 값만. 요청은 Beat(검사 접수)가 만듦
         self.start_session()
-        plan = services.LinePlan(run_jobs=False)
-        self.run_line(plan, at(8, 0), at(8, 1))
+        self.run_line(services.LinePlan(), at(8, 0), at(8, 1), beat=False)
         self.assertEqual(len(list(self.day_dir.iterdir())), 2)
         self.assertFalse(InspectionJob.objects.exists())
         self.monitor.refresh_from_db()
@@ -149,7 +170,7 @@ class LineSimulatorTest(TestCase):
         # TC-08: 움직임은 있는데 08:02~08:07 사진 없음 → 공백 경보 → 08:08 사진으로 자동 해소
         self.start_session()
         plan = services.LinePlan(gaps=[services.parse_window("08:02-08:08")])
-        lines = self.run_line(plan, at(8, 0), at(8, 8, 30))
+        self.run_line(plan, at(8, 0), at(8, 8, 30))
         self.assertEqual(self.job_minutes(), ["08:00", "08:01", "08:08"])
         self.assertFalse(
             InspectionJob.objects.exclude(status=JobStatus.SUCCESS).exists()
@@ -159,9 +180,8 @@ class LineSimulatorTest(TestCase):
         self.assertEqual(alert.status, AlertStatus.RESOLVED)
         self.assertEqual(alert.gap_started_at, at(8, 2))
         self.assertEqual(alert.gap_ended_at, at(8, 8))
-        self.assertEqual(alert.resolved_at, at(8, 8, 5))
-        self.assertIn(f"경보 {alert.id} 생성: 검사 공백 (CAM-01)", lines)
-        self.assertIn(f"경보 {alert.id} 자동 해소: 검사 공백 08:02:00~08:08:00", lines)
+        # 08:07:30 경보 점검에서 열리고, 08:08:00 사진을 같은 걸음의 검사 접수가 잡아 해소
+        self.assertEqual(alert.resolved_at, at(8, 8))
 
     def test_pause_ends_flow_without_alert(self):
         # TC-07: 점심에는 사진도 움직임도 없음 → 흐름 끝, 경보 없음, 영상 수신은 계속
@@ -206,6 +226,7 @@ class LineSimulatorTest(TestCase):
     def test_command_writes_monitor_first_and_stops(self):
         out = StringIO()
         call_command("simulate_line", "--minutes", "0", stdout=out)
+        self.assertIn("검사 간격 60초", out.getvalue())
         self.assertIn("라인 시뮬레이터를 멈췄습니다.", out.getvalue())
         self.monitor.refresh_from_db()
         self.assertIsNotNone(self.monitor.motion_started_at)

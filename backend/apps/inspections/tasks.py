@@ -1,7 +1,7 @@
 """
-Celery 작업 (PL-02 · 03을 Worker에서 실행)
+Celery 작업: 검사 접수(PL-01, Beat 일정) · 검사 실행(PL-02 · 03, Worker)
 큐에는 요청 id만 넣고, 사진 경로 · 촬영 시각 · 카메라는 Worker가 요청 행에서 읽음 (12 문서 5.2)
-검사 일(AI 호출 · 원천 저장 · 정제 · 실패 처리)은 services.run_inference가 그대로 함. 여기서는 접수 · 실행 · 시간 제한 · 로그만
+검사 일(요청 생성 · AI 호출 · 원천 저장 · 정제 · 실패 처리)은 services가 그대로 함. 여기서는 접수 · 실행 · 시간 제한 · 로그만
 """
 
 import logging
@@ -16,6 +16,18 @@ from . import services
 from .models import InspectionJob
 
 logger = logging.getLogger(__name__)
+
+
+@shared_task
+def create_inspection_job_task():
+    """
+    Beat가 INSPECTION_CHECK_SEC마다 부름: 새 회차 사진이 있으면 요청을 만들고 큐에 넣음
+    사진이 없으면(아직 안 찍힘 · 라인 정지 · 검사 공백) 아무것도 하지 않음. 같은 회차는 UNIQUE가 1건만 남김
+    손으로 1번 돌릴 때는 관리 명령 run_inspection_once (같은 두 함수)
+    """
+    result = services.create_inspection_job()
+    if result.job:
+        enqueue_inference(result.job)
 
 
 @shared_task(bind=True)
