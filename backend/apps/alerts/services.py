@@ -1,5 +1,5 @@
 """
-경보 업무 로직: 경보 점검 · 멈춘 요청 정리(PL-05), 경보 수동 해소(U-04)
+경보 업무 로직: 경보 점검 · 멈춘 요청 정리(PL-05), 감시 카메라 끊김 · 자동 해소(PL-08), 경보 수동 해소(U-04)
 판정불가 경보 생성 · 자동 해소와 검사 공백 자동 해소는 inspections/services.py에 있음
 (결과 · 재검수 · 요청 저장과 한 트랜잭션이라서)
 """
@@ -159,7 +159,7 @@ def check_monitor_camera(session, inspection, monitor, now):
 
 def open_alert(device, alert_type, message, gap_started_at=None):
     """
-    경보 점검이 여는 경보 1건 (검사 공백 · 감시 카메라 점검)
+    경보 1건 열기 (검사 공백 · 감시 카메라 점검 · 감시 카메라 끊김)
     같은 장치·종류의 OPEN 경보가 이미 있으면 CK-20에 걸려 만들지 않음
     """
     try:
@@ -202,6 +202,124 @@ def fail_stale_jobs(now):
                 fail_job(job, "stale job (worker lost)")
                 failed.append(job)
     return failed
+
+
+# ---------- 감시 카메라 끊김 · 자동 해소 (PL-08 4~7단계) ----------
+
+# 자동 해소 사유: 해소자는 비워 두고 사유만 남김 (사람이 닫은 것과 구분)
+NOTE_TO_OFFLINE = "끊김 경보로 전환"
+NOTE_SEEN_AGAIN = "영상 다시 수신"
+NOTE_MOVING_AGAIN = "움직임 다시 감지"
+
+
+@dataclass
+class MonitorWatchResult:
+    """
+    PL-08 1회 결과: 새로 연 끊김 경보(opened), 자동으로 닫은 경보(resolved)
+    """
+
+    opened: list = field(default_factory=list)
+    resolved: list = field(default_factory=list)
+
+
+def watch_monitor_camera(now=None):
+    """
+    PL-08 감시 카메라 판단 4~7단계 (Beat가 MONITOR_CHECK_SEC마다, 12 문서 5.8)
+    감시 카메라 값(last_seen_at · last_motion_at)은 카메라 쪽이 씀 (2·3단계, 지금은 라인 시뮬레이터)
+    끊김 경보는 가동 중일 때만 열고(BR-18), 자동 해소는 세션과 상관없이 함
+    """
+    now = now or timezone.now()
+    result = MonitorWatchResult()
+    monitor = active_camera(DeviceRole.MONITOR)
+    if monitor is None:
+        # 카메라 지정 누락 경고는 경보 점검이 1분에 1번 (10초마다 같은 경고를 남기지 않음)
+        return result
+    with transaction.atomic():
+        # 수동 해소(U-04)와 동시에 와도 한쪽만 해소하게 경보 행을 잠금
+        open_alerts = {
+            alert.alert_type: alert
+            for alert in Alert.objects.select_for_update().filter(
+                device=monitor,
+                alert_type__in=[AlertType.MONITOR_OFFLINE, AlertType.MONITOR_CHECK],
+                status=AlertStatus.OPEN,
+            )
+        }
+        offline = open_alerts.get(AlertType.MONITOR_OFFLINE)
+        check = open_alerts.get(AlertType.MONITOR_CHECK)
+        if offline and seen_recently(monitor, now):
+            # 5단계: 영상이 다시 들어오면 끊김 경보 해소
+            result.resolved.append(auto_resolve(offline, NOTE_SEEN_AGAIN, now))
+        elif offline is None and is_offline(monitor, now) and get_running_session():
+            # 4단계: 가동 중에 영상이 끊기면 끊김 경보
+            offline = open_alert(
+                monitor,
+                AlertType.MONITOR_OFFLINE,
+                f"감시 카메라 끊김: 영상 {settings.MONITOR_OFFLINE_SEC}초 넘게 없음",
+            )
+            if offline:
+                result.opened.append(offline)
+                if check:
+                    # 같은 트랜잭션에서 점검 경보를 닫음 (BR-20)
+                    result.resolved.append(auto_resolve(check, NOTE_TO_OFFLINE, now))
+                    check = None
+        if check and moving_recently(monitor, now):
+            # 6단계: 움직임이 다시 잡히면 점검 경보 해소 (BR-19)
+            result.resolved.append(auto_resolve(check, NOTE_MOVING_AGAIN, now))
+    for alert in result.resolved:
+        log_event(
+            logger,
+            "alert.resolved",
+            alert_id=alert.id,
+            alert_type=alert.alert_type,
+            device_code=monitor.device_code,
+            resolve_note=alert.resolve_note,
+        )
+    return result
+
+
+def seen_recently(monitor, now):
+    """영상을 끊김 기준(MONITOR_OFFLINE_SEC) 안에 받았음"""
+    limit = now - timedelta(seconds=settings.MONITOR_OFFLINE_SEC)
+    return monitor.last_seen_at is not None and monitor.last_seen_at >= limit
+
+
+def is_offline(monitor, now):
+    """
+    끊김 = 기준 시각부터 MONITOR_OFFLINE_SEC 넘게 영상 없음
+    기준 시각 = max(마지막 영상 수신, 마지막 끊김 경보 해소)
+    → 수동 해소 뒤에도 영상이 없으면 해소 시각부터 다시 셈 (감시 카메라 점검과 같은 규칙)
+    둘 다 없으면(영상을 받은 적 없음) 판단하지 않음
+    """
+    last_resolved = Alert.objects.filter(
+        device=monitor,
+        alert_type=AlertType.MONITOR_OFFLINE,
+        status=AlertStatus.RESOLVED,
+    ).aggregate(last=Max("resolved_at"))["last"]
+    candidates = [t for t in (monitor.last_seen_at, last_resolved) if t]
+    if not candidates:
+        return False
+    return now - max(candidates) > timedelta(seconds=settings.MONITOR_OFFLINE_SEC)
+
+
+def moving_recently(monitor, now):
+    """
+    움직임을 흐름 판단 창(FLOW_WINDOW_SEC) 안에 받았음
+    점검 경보는 움직임이 5분 없을 때 열리므로, 열린 뒤 이 값이 참이면 새 움직임
+    """
+    limit = now - timedelta(seconds=settings.FLOW_WINDOW_SEC)
+    return monitor.last_motion_at is not None and monitor.last_motion_at >= limit
+
+
+def auto_resolve(alert, resolve_note, now):
+    """
+    자동 해소 1건 (해소자 없음, 사유만), 커밋 뒤 화면에 알림
+    """
+    alert.status = AlertStatus.RESOLVED
+    alert.resolve_note = resolve_note
+    alert.resolved_at = now
+    alert.save(update_fields=["status", "resolve_note", "resolved_at", "updated_at"])
+    transaction.on_commit(lambda: broadcast_alert_resolved(alert))
+    return alert
 
 
 # ---------- 경보 수동 해소 (U-04) ----------
