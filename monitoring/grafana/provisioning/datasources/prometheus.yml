@@ -1,0 +1,17 @@
+# Grafana 데이터 소스: Grafana가 켜질 때 이 파일을 읽어 Prometheus를 자동으로 연결
+# 화면 Connections > Data sources에서 넣는 값과 같음 (Name Prometheus, URL http://prometheus:9090)
+# Grafana 컨테이너 안의 localhost는 Grafana 자신이라 서비스 이름 prometheus로 들어감
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    # 대시보드 · 알림 규칙 파일이 이 uid로 데이터 소스를 찾음
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # Prometheus 수집 간격과 같게 (그래프 계산 간격의 기준)
+      timeInterval: 5s
