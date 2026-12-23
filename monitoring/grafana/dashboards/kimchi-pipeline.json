@@ -129,7 +129,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false
           }
         },
         "overrides": []
@@ -191,7 +191,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false
           }
         },
         "overrides": []
@@ -243,7 +243,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false
           }
         },
         "overrides": []
@@ -264,7 +264,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "5. 대기 · 전체 완료 시간 (1분 평균)",
-      "description": "M04 queue_wait = 요청 생성 → Worker 시작, M06 end_to_end = 요청 생성 → 끝. 빨간 선 10초 = 알림 Queue_Wait_High 기준 (대기 1분 평균)",
+      "description": "M04 queue_wait = 요청 생성 → Worker 시작, M06 end_to_end = 요청 생성 → 끝. 빨간 선 10초 = 알림 Queue_Wait_High 기준 (대기 1분 평균). 최근 1분에 끝난 요청이 없으면 선을 그리지 않음",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -295,7 +295,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": false,
             "thresholdsStyle": {
               "mode": "line"
             }
@@ -332,7 +332,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "6. AI 처리 · 추가 지연 (1분 평균)",
-      "description": "M05 ai_pipeline = AI 서버의 사진 읽기 · 추론 · 흐림 판단, ai_delay = 시험 스위치 AI_TEST_DELAY_MS로 일부러 기다린 시간 (평소 0). 둘을 나눠 AI가 느린지 지연을 넣었는지 구분",
+      "description": "M05 ai_pipeline = AI 서버의 사진 읽기 · 추론 · 흐림 판단, ai_delay = 시험 스위치 AI_TEST_DELAY_MS로 일부러 기다린 시간 (평소 0). 둘을 나눠 AI가 느린지 지연을 넣었는지 구분. 최근 1분에 AI 호출이 없으면 선을 그리지 않음",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -363,7 +363,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false
           }
         },
         "overrides": []
@@ -384,7 +384,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "7. 작업 실패율 · AI 오류율 (1분, %)",
-      "description": "작업 실패율 = M02 FAILED / 전체 완료. AI 오류율 = M07 success 아닌 결과 / 전체 AI 호출. Django가 AI를 다시 불러 요청은 성공해도, AI 오류율에는 남음",
+      "description": "작업 실패율 = M02 FAILED / 전체 완료. AI 오류율 = M07 success 아닌 결과 / 전체 AI 호출. Django가 AI를 다시 불러 요청은 성공해도, AI 오류율에는 남음. 최근 1분에 완료 · 호출이 없으면 선을 그리지 않음",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -425,7 +425,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false
           },
           "max": 100
         },
