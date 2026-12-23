@@ -1,0 +1,16 @@
+# Grafana 알림 연락처: 알림을 Discord 채널 하나로 보냄
+# Webhook 주소는 비밀이라 저장소에 두지 않음. PC .env의 DISCORD_WEBHOOK_URL을
+# compose.override.yaml이 Grafana 컨테이너에 넘기고, 아래 $DISCORD_WEBHOOK_URL 자리에 들어감
+# 알림 설정 파일은 Grafana가 켜질 때만 읽음 → 고친 뒤 docker compose restart grafana
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: discord-kimchi
+    receivers:
+      - uid: discord-kimchi
+        type: discord
+        settings:
+          url: $DISCORD_WEBHOOK_URL
+        # 문제가 풀렸을 때도 알림 (Resolved)
+        disableResolveMessage: false

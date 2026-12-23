@@ -1,0 +1,92 @@
+# Grafana 알림 규칙 2개 (Discord로 보냄)
+#   Queue_Wait_High: 최근 1분 평균 대기(접수 → Worker 시작)가 10초 넘음 = 라인 처리가 밀림
+#   Worker_Down: Worker 지표를 30초 넘게 못 읽음 = Worker 멈춤
+# 감시 카메라 끊김 · 검사 공백은 작업자 화면 경보가 이미 알려 주므로 여기서 다시 보내지 않음
+# 알림 설정 파일은 Grafana가 켜질 때만 읽음 → 고친 뒤 docker compose restart grafana
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: kimchi-alert-10s
+    folder: 김치 검사 알림
+    # 10초마다 Prometheus 값을 다시 읽어 조건을 봄
+    interval: 10s
+    rules:
+      - uid: queue-wait-high
+        title: Queue_Wait_High
+        condition: C
+        data:
+          # A: 최근 1분 평균 대기 시간(초). 대시보드 패널 5의 대기 선과 같은 값
+          #    요청이 없으면 0 (나누는 수가 0이 되지 않게 clamp_min)
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum(rate(kimchi_stage_duration_seconds_sum{job="worker",stage="queue_wait"}[1m]))
+                / clamp_min(sum(rate(kimchi_stage_duration_seconds_count{job="worker",stage="queue_wait"}[1m])), 0.000001)
+          # C: A가 10초보다 크면 알림
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [10]}
+        # 1분 평균이라 짧은 흔들림은 이미 걸러짐 → 넘으면 바로 알림
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 검사 대기 시간이 10초를 넘었습니다
+          description: >-
+            최근 1분 평균 대기(접수 → Worker 시작)가 10초를 넘었습니다.
+            대시보드에서 4 Redis 큐 · 5 대기 · 6 AI 처리 · 추가 지연 · 7 오류율을 차례로 보세요.
+            추가 지연이 크면 AI 서버 느려짐, AI 오류율이 높으면 AI 오류, 둘 다 낮으면 요청 몰림입니다.
+          __dashboardUid__: kimchi-pipeline
+          __panelId__: "5"
+        notification_settings:
+          receiver: discord-kimchi
+          # 첫 알림을 5초 만에 보냄 (기본 30초). 나머지는 기본값: 묶음 다시 알림 5분 · 반복 4시간
+          group_wait: 5s
+
+      - uid: worker-down
+        title: Worker_Down
+        condition: C
+        data:
+          # A: Prometheus가 Worker 지표(worker:9101)를 읽었으면 1, 못 읽었으면 0
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: up{job="worker"}
+          # C: A가 1보다 작으면(0) 알림
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        # 30초 계속 0일 때만 알림 (Worker를 다시 만드는 10초 안팎은 알리지 않음)
+        for: 30s
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Worker가 30초 넘게 응답하지 않습니다
+          description: >-
+            검사 요청이 Redis 큐에 쌓이고 결과가 나오지 않습니다.
+            감시 끊김 · 검사 공백 경보도 Worker가 확인하므로 작업자 화면은 조용할 수 있습니다.
+            확인: docker compose ps worker, 멈춰 있으면 docker compose up -d --wait worker.
+            대시보드 1 서비스 상태 · 4 Redis 큐를 보세요.
+          __dashboardUid__: kimchi-pipeline
+          __panelId__: "1"
+        notification_settings:
+          receiver: discord-kimchi
+          group_wait: 5s
