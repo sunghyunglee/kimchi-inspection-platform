@@ -386,6 +386,27 @@ class CheckAlertsTest(TestCase):
         self.assertEqual(fresh.status, JobStatus.RUNNING)
         self.assertEqual(broadcast.call_args.args[0], "job.failed")
 
+    def test_stale_running_counts_from_start(self, broadcast):
+        # RUNNING은 실행 시작부터 셈: 큐에서 3분 기다리다 막 시작한 요청은 그대로, 시작하고 3분 지난 요청만 닫음
+        now = timezone.now()
+        waited = self.make_job(
+            JobStatus.RUNNING, created_at=now - timedelta(minutes=3), started_at=now
+        )
+        stuck = self.make_job(
+            JobStatus.RUNNING,
+            created_at=now - timedelta(minutes=4),
+            started_at=now - timedelta(minutes=3),
+            minute=1,
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            result = services.check_alerts()
+        self.assertEqual(result.stale_jobs, [stuck])
+        waited.refresh_from_db()
+        stuck.refresh_from_db()
+        self.assertEqual(waited.status, JobStatus.RUNNING)
+        self.assertEqual(stuck.status, JobStatus.FAILED)
+        self.assertEqual(stuck.error_message, "stale job (worker lost)")
+
     def test_command_output(self, broadcast):
         self.make_job(
             JobStatus.PENDING, created_at=timezone.now() - timedelta(minutes=3)
@@ -399,7 +420,9 @@ class CheckAlertsTest(TestCase):
         )
         self.assertIn("실패 처리: stale job (worker lost)", out.getvalue())
 
-    def make_job(self, status, created_at, minute=0, hour=12):
+    def make_job(self, status, created_at, minute=0, hour=12, started_at=None):
+        if started_at is None and status != JobStatus.PENDING:
+            started_at = created_at
         job = InspectionJob.objects.create(
             session=self.session,
             device=self.inspection,
@@ -408,7 +431,7 @@ class CheckAlertsTest(TestCase):
             frame_ref=f"frames/2026/12/10/{hour:02d}{minute:02d}00.jpg",
             captured_at=self.at(hour, minute),
             status=status,
-            started_at=None if status == JobStatus.PENDING else created_at,
+            started_at=started_at,
         )
         # created_at은 auto_now_add라 만든 뒤 바꿈
         InspectionJob.objects.filter(pk=job.pk).update(created_at=created_at)

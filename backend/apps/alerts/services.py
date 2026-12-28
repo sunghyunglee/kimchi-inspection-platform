@@ -20,7 +20,7 @@ from apps.inspections.services import (
 )
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
@@ -186,21 +186,35 @@ def open_alert(device, alert_type, message, gap_started_at=None):
 
 def fail_stale_jobs(now):
     """
-    멈춘 요청 정리: PENDING·RUNNING으로 2분 넘게 남은 요청 → FAILED (워커가 죽은 경우)
+    멈춘 요청 정리: 2분(STALE_JOB_MIN) 넘게 멈춘 요청 → FAILED (워커가 죽은 경우)
+    RUNNING은 실행 시작(started_at)부터 셈: 검사 1건 제한 시간(45초)이 한참 지나도 안 끝났으면 Worker가 죽은 것
+    PENDING은 접수(created_at)부터 셈: 큐에 넣은 작업이 사라진 경우 (Redis가 다시 켜짐 등)
+    큐에서 2분 넘게 기다리다 막 시작한 요청은 RUNNING이라 시작부터 세므로 닫지 않음
     """
     limit = now - timedelta(minutes=settings.STALE_JOB_MIN)
-    job_ids = InspectionJob.objects.filter(
-        status__in=[JobStatus.PENDING, JobStatus.RUNNING], created_at__lt=limit
-    ).values_list("id", flat=True)
+    job_ids = InspectionJob.objects.filter(stale_condition(limit)).values_list(
+        "id", flat=True
+    )
     failed = []
     for job_id in list(job_ids):
         with transaction.atomic():
-            # 그 사이 끝난 요청은 건드리지 않게 잠그고 상태를 다시 봄
-            job = InspectionJob.objects.select_for_update().get(id=job_id)
-            if job.status in (JobStatus.PENDING, JobStatus.RUNNING):
+            # 그 사이 시작했거나 끝난 요청은 건드리지 않게 잠그고 같은 조건으로 다시 봄
+            job = (
+                InspectionJob.objects.select_for_update()
+                .filter(stale_condition(limit), id=job_id)
+                .first()
+            )
+            if job:
                 fail_job(job, "stale job (worker lost)")
                 failed.append(job)
     return failed
+
+
+def stale_condition(limit):
+    """멈춘 요청 조건: 접수 뒤 시작 안 한 PENDING, 시작 뒤 안 끝난 RUNNING이 limit보다 오래됨"""
+    return Q(status=JobStatus.PENDING, created_at__lt=limit) | Q(
+        status=JobStatus.RUNNING, started_at__lt=limit
+    )
 
 
 # ---------- 감시 카메라 끊김 · 자동 해소 (PL-08 4~7단계) ----------
