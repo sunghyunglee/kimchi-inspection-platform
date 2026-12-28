@@ -1,6 +1,7 @@
-# Grafana 알림 규칙 2개 (Discord로 보냄)
+# Grafana 알림 규칙 3개 (Discord로 보냄)
 #   Queue_Wait_High: 최근 1분 평균 대기(접수 → Worker 시작)가 10초 넘음 = 라인 처리가 밀림
 #   Worker_Down: Worker 지표를 30초 넘게 못 읽음 = Worker 멈춤
+#   AI_Job_Failures: AI 서버 호출이 4번 모두 실패해 끝난 검사가 최근 5분에 3건 이상 = AI 서버 멈춤 · 계속 오류
 # 감시 카메라 끊김 · 검사 공백은 작업자 화면 경보가 이미 알려 주므로 여기서 다시 보내지 않음
 # 알림 설정 파일은 Grafana가 켜질 때만 읽음 → 고친 뒤 docker compose restart grafana
 apiVersion: 1
@@ -87,6 +88,47 @@ groups:
             대시보드 1 서비스 상태 · 4 Redis 큐를 보세요.
           __dashboardUid__: kimchi-pipeline
           __panelId__: "1"
+        notification_settings:
+          receiver: discord-kimchi
+          group_wait: 5s
+
+      - uid: ai-job-failures
+        title: AI_Job_Failures
+        condition: C
+        data:
+          # A: 최근 5분에 AI 서버 호출이 4번 모두 실패해 끝난 검사 수 (M02 status FAILED · reason ai)
+          #    increase는 소수로 셈(3건 = 3.05 안팎) → round로 건수에 맞춤
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                round(sum(increase(kimchi_jobs_finished_total{job="worker",status="FAILED",reason="ai"}[5m])))
+          # C: A가 2보다 크면(3건 이상) 알림
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [2]}
+        # 5분 창에서 이미 건수로 모아 봄 → 넘으면 바로 알림
+        # 다시 부르기로 살아난 AI 오류(작업은 성공)는 세지 않음 → 대시보드 7 AI 오류율로 봄
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: AI 서버 때문에 실패한 검사가 최근 5분에 3건 이상입니다
+          description: >-
+            AI 서버 호출이 4번 모두 실패해 끝난 검사가 이어지고 있습니다 (AI 서버 멈춤 또는 계속 오류).
+            확인: docker compose ps ai-server, docker compose logs --tail 50 ai-server.
+            멈춰 있으면 docker compose up -d --wait ai-server.
+            대시보드 7 작업 실패율 · AI 오류율과 6 AI 처리를 보세요.
+          __dashboardUid__: kimchi-pipeline
+          __panelId__: "7"
         notification_settings:
           receiver: discord-kimchi
           group_wait: 5s
