@@ -1,0 +1,21 @@
+# 가중치를 저장공간 ai-models에 넣을 때만 잠깐 쓰는 Pod (README.md 순서 4). 넣고 나면 지움
+# k cp가 쓰는 tar가 있는 이미지: 이미 넣어 둔 AI 이미지를 다시 씀. 잊고 두어도 10분 뒤 스스로 끝남
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ai-models-copy
+  namespace: kimchi
+spec:
+  restartPolicy: Never
+  containers:
+    - name: copy
+      image: kimchi-ai-server:1.0-cpu
+      imagePullPolicy: Never
+      command: ["sleep", "600"]
+      volumeMounts:
+        - name: models
+          mountPath: /models
+  volumes:
+    - name: models
+      persistentVolumeClaim:
+        claimName: ai-models

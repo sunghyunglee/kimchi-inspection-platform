@@ -1,0 +1,48 @@
+# DB 표 만들기 · AI 모델 2개 넣기: 한 번 돌고 끝나는 Job (Compose 때 손으로 돌린 명령과 같음)
+# 끝나면 Complete로 남음 (k -n kimchi get job migrate). 다시 돌릴 때는 지운 뒤 다시 apply
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: kimchi
+spec:
+  # 실패하면 2번까지 다시 (DB가 막 켜져 접속이 늦을 때 등)
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: kimchi-backend:1.0
+          imagePullPolicy: Never
+          # 모델 fixture는 mock 다음 tmp1 순서 (사용 중 모델은 하나: tmp1)
+          command:
+            - sh
+            - -c
+            - python manage.py migrate --noinput && python manage.py loaddata mock_model tmp1_model
+          # Django와 같은 설정 · 비밀 값 (07-django.yaml과 같음)
+          envFrom:
+            - configMapRef:
+                name: kimchi-config
+          env:
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: SECRET_KEY
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: DB_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi

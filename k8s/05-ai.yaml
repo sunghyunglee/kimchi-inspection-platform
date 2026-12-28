@@ -1,0 +1,83 @@
+# AI 서버 (FastAPI · YOLO 추론, CPU판): compose.yaml ai-server와 같은 이미지 · 포트
+# Worker는 Service 이름으로 부름: http://ai-server:8001 (01-config.yaml AI_SERVER_URL)
+# 가중치 exp6_hsvs04.pt는 이미지에 없음 → 켜기 전에 저장공간 ai-models에 넣어 둠 (README.md 순서 4)
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-server
+  namespace: kimchi
+spec:
+  selector:
+    app: ai-server
+  ports:
+    - port: 8001
+      targetPort: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-server
+  namespace: kimchi
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-server
+  template:
+    metadata:
+      labels:
+        app: ai-server
+    spec:
+      containers:
+        - name: ai-server
+          # Minikube에 넣어 둔 우리 이미지. 인터넷에 없는 이미지라 받으러 가지 않음 (안 넣었으면 ErrImageNeverPull)
+          image: kimchi-ai-server:1.0-cpu
+          imagePullPolicy: Never
+          env:
+            # 모니터링 실험용 시험 스위치 (compose.override.yaml과 같음). 평소 0 = 꺼짐
+            # 실험 때만 k -n kimchi set env deployment/ai-server AI_TEST_DELAY_MS=2000 (새 Pod로 바뀜), 끝나면 0으로
+            - name: AI_TEST_DELAY_MS
+              value: "0"
+            - name: AI_TEST_ERROR_RATE
+              value: "0"
+          ports:
+            - containerPort: 8001
+          # 모델을 읽는 동안은 기다림 (최대 5초 x 36번 = 180초). /health는 모델을 읽어야 200
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            periodSeconds: 5
+            failureThreshold: 36
+          # 모델이 있어야 Ready → 그때부터 Service가 요청을 넘김 (compose.yaml healthcheck와 같은 주소)
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # 포트가 계속 안 열리면 다시 켬 (추론으로 바쁠 때 /health가 늦어도 끄지 않게 포트만 봄)
+          livenessProbe:
+            tcpSocket:
+              port: 8001
+            periodSeconds: 10
+            failureThreshold: 5
+          # CPU는 자리만 잡고 상한은 두지 않음: Compose처럼 클러스터 CPU 4개 안에서 추론 (상한을 두면 추론이 느려짐)
+          # 메모리는 켠 직후 약 0.5GiB, torch가 커질 때를 생각해 상한 2GiB
+          resources:
+            requests:
+              cpu: 500m
+              memory: 768Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            # 가중치 파일 하나만 연결 (폴더째 연결하면 이미지 안 models/yolo_model.py가 가려짐)
+            - name: models
+              mountPath: /app/models/exp6_hsvs04.pt
+              subPath: exp6_hsvs04.pt
+              readOnly: true
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: ai-models

@@ -1,0 +1,93 @@
+# Django 웹 서버 (화면 · API · 관리자): compose.yaml django와 같은 이미지 · runserver
+# PC 브라우저: k -n kimchi port-forward service/django 18000:8000 을 켜 둔 채 http://127.0.0.1:18000
+# Prometheus는 Service 이름으로 지표를 가져감: django:8000 (01-config.yaml ALLOWED_HOSTS에 django)
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: django
+  namespace: kimchi
+spec:
+  selector:
+    app: django
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: django
+  namespace: kimchi
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: django
+  template:
+    metadata:
+      labels:
+        app: django
+    spec:
+      containers:
+        - name: django
+          image: kimchi-backend:1.0
+          imagePullPolicy: Never
+          command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+          # settings.py가 읽는 이름 그대로: 비밀 아닌 값은 ConfigMap, 비밀 값 2개는 Secret
+          envFrom:
+            - configMapRef:
+                name: kimchi-config
+          env:
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: SECRET_KEY
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: DB_PASSWORD
+          ports:
+            - containerPort: 8000
+          # 로그인 화면이 열려야 Ready (compose.yaml healthcheck와 같은 주소)
+          # Host 머리글 localhost: 없으면 Pod 주소가 ALLOWED_HOSTS에 없어 400
+          startupProbe:
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            # 검사 카메라 사진 (MEDIA_ROOT = /app/media): Worker와 같은 저장공간을 씀
+            - name: media
+              mountPath: /app/media
+      volumes:
+        - name: media
+          persistentVolumeClaim:
+            claimName: media

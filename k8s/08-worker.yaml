@@ -1,0 +1,129 @@
+# Celery Worker · Beat: compose.yaml worker · beat와 같은 이미지 · 명령, Django와 같은 설정 · 비밀 값
+# Worker = 검사 1건 실행 (사진 → AI 서버 → 판정 · 저장) · 경보 점검, Beat = 정해진 때에 작업을 큐에 넣기만 함
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: kimchi
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      # 끄라는 신호 뒤 하던 검사를 마칠 시간 (검사 1건 제한 45초, 기본 30초는 짧음)
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: kimchi-backend:1.0
+          imagePullPolicy: Never
+          # 지표 폴더의 지난 값 파일을 지우고 켬 (컨테이너만 다시 켜지면 폴더가 남아서. Compose tmpfs와 같은 일)
+          # 동시 실행 2개 (compose.yaml과 같음)
+          command:
+            - sh
+            - -c
+            - rm -f /tmp/worker-prometheus/*.db && exec celery -A config worker --loglevel=INFO --concurrency=2
+          envFrom:
+            - configMapRef:
+                name: kimchi-config
+          env:
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: SECRET_KEY
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: DB_PASSWORD
+            # 프로세스 2개가 센 지표를 파일로 쓰는 폴더 (compose.override.yaml과 같음)
+            - name: PROMETHEUS_MULTIPROC_DIR
+              value: /tmp/worker-prometheus
+          ports:
+            - name: metrics
+              containerPort: 9101
+          # 작업을 받을 준비가 되면 9101에서 지표를 보여 줌 (config/celery.py) → 그때 Ready
+          readinessProbe:
+            tcpSocket:
+              port: 9101
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 9101
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            # 검사 카메라 사진: Django와 같은 저장공간 (시뮬레이터가 쓰고 Worker가 읽어 AI로 보냄)
+            - name: media
+              mountPath: /app/media
+            - name: worker-metrics
+              mountPath: /tmp/worker-prometheus
+      volumes:
+        - name: media
+          persistentVolumeClaim:
+            claimName: media
+        # 메모리 폴더 (Compose tmpfs 자리). Pod가 새로 생기면 빈 폴더
+        - name: worker-metrics
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: beat
+  namespace: kimchi
+spec:
+  # Beat는 늘 1개: 2개면 같은 검사를 두 번 접수함
+  replicas: 1
+  # 같은 이유로 바꿀 때 옛 Pod를 먼저 끄고 새 Pod를 켬
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: beat
+  template:
+    metadata:
+      labels:
+        app: beat
+    spec:
+      containers:
+        - name: beat
+          image: kimchi-backend:1.0
+          imagePullPolicy: Never
+          command: ["celery", "-A", "config", "beat", "--loglevel=INFO"]
+          envFrom:
+            - configMapRef:
+                name: kimchi-config
+          env:
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: SECRET_KEY
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: DB_PASSWORD
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
