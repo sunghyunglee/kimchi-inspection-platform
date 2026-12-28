@@ -21,7 +21,7 @@
       "id": 1,
       "type": "stat",
       "title": "1. 서비스 상태",
-      "description": "up: Prometheus가 지표를 가져갔으면 1(UP), 못 가져갔으면 0(DOWN). 수집 대상 4개 (prometheus · ai-server · worker · pipeline). Worker가 멈추면 worker가 DOWN (장면 E, 알림 Worker_Down)",
+      "description": "up: Prometheus가 지표를 가져갔으면 1(UP), 못 가져갔으면 0(DOWN). 수집 대상 4개 (prometheus · ai-server · worker · pipeline). Worker가 멈추면 worker가 DOWN (장면 E, 알림 Worker_Down). Kubernetes에서는 ai-server · worker가 Pod마다 한 칸 (Pod 2개면 2칸), Pod가 없어지면 칸도 없어짐 (DOWN으로 남지 않음)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -428,6 +428,58 @@
             "spanNulls": false
           },
           "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "8. AI 서버 CPU (1분 평균, %)",
+      "description": "AI 서버 프로세스가 쓴 CPU (process_cpu_seconds_total). 100% = CPU 1개를 1분 내내 씀, torch가 여러 스레드를 써서 100%를 넘을 수 있음. 검사가 없을 때도 낮은 값으로 이어짐. Kubernetes에서는 AI Pod마다 한 줄 (이름은 Pod 주소:8001)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * rate(process_cpu_seconds_total{job=\"ai-server\"}[1m])",
+          "legendFormat": "{{instance}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },

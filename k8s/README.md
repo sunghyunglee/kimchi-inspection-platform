@@ -31,6 +31,9 @@ k() { minikube -p kimchi-k8s kubectl -- --context=kimchi-k8s "$@"; }
 | `06-migrate.yaml` | Job `migrate`: DB 표 만들기 + AI 모델 fixture 2개 |
 | `07-django.yaml` | Django Service · Deployment (`django:8000`) |
 | `08-worker.yaml` | Celery Worker · Beat Deployment |
+| `09-prometheus.yaml` | Prometheus (`prometheus:9090`, 2일 보관) + 수집 설정 + Pod마다 수집할 주소 `ai-server-metrics` · `worker-metrics` |
+| `10-grafana.yaml` | Grafana (`grafana:3000`): 데이터 소스 · 대시보드 · 알림은 `monitoring/grafana` 파일을 ConfigMap으로 읽음 |
+| `11-hpa.yaml` | AI 서버 자동 늘리기 (1~2개, CPU 50%): 실험할 때만 apply, 끝나면 delete |
 
 ## 순서
 
@@ -78,6 +81,33 @@ k -n kimchi rollout status deployment/beat --timeout=300s
 
 # 8. 관리자 계정 (새 DB일 때 한 번, 아이디 · 성명 · 비밀번호를 직접 입력)
 k -n kimchi exec -it deployment/django -- python manage.py createsuperuser
+
+# 9. Prometheus (수집 대상: prometheus · ai-server · worker · pipeline, AI · Worker는 Pod마다)
+k apply -f k8s/09-prometheus.yaml
+k -n kimchi rollout status deployment/prometheus --timeout=300s
+
+# 10. Grafana: Compose와 같은 설정 파일 4폴더를 ConfigMap 4개로 → Grafana
+k -n kimchi create configmap grafana-datasources --from-file=monitoring/grafana/provisioning/datasources/ --dry-run=client -o yaml | k apply -f -
+k -n kimchi create configmap grafana-dashboards-provider --from-file=monitoring/grafana/provisioning/dashboards/ --dry-run=client -o yaml | k apply -f -
+k -n kimchi create configmap grafana-alerting --from-file=monitoring/grafana/provisioning/alerting/ --dry-run=client -o yaml | k apply -f -
+k -n kimchi create configmap grafana-dashboards --from-file=monitoring/grafana/dashboards/ --dry-run=client -o yaml | k apply -f -
+k apply -f k8s/10-grafana.yaml
+k -n kimchi rollout status deployment/grafana --timeout=300s
+
+# 11. Pod CPU · 메모리 값 (k top · Dashboard의 CPU 칸 · 11-hpa.yaml에 필요)
+minikube -p kimchi-k8s addons enable metrics-server
+k -n kube-system rollout status deployment/metrics-server --timeout=300s
+k -n kimchi top pods
+```
+
+Grafana 설정 파일(`monitoring/grafana/...`)이나 `09-prometheus.yaml`을 고친 뒤에는 다시 읽게 합니다:
+
+```bash
+# Grafana: 고친 폴더의 ConfigMap을 10번 줄로 다시 만든 뒤 (알림 · 데이터 소스 설정은 켤 때만 읽음)
+k -n kimchi rollout restart deployment/grafana
+# Prometheus
+k apply -f k8s/09-prometheus.yaml
+k -n kimchi rollout restart deployment/prometheus
 ```
 
 비밀 값은 화면에 찍지 않습니다. 확인은 키 이름만 봅니다:
@@ -88,7 +118,15 @@ k -n kimchi get secret kimchi-secret grafana-secret -o go-template='{{range .ite
 
 ## 화면 · 카메라
 
-- PC 브라우저로 Django를 열 때: 터미널 하나에 `k -n kimchi port-forward service/django 18000:8000`을 켜 둔 채 http://127.0.0.1:18000
+- PC 브라우저로 열 때: 화면마다 터미널 하나에 port-forward를 켜 둠 (끄면 연결만 끊기고 Pod는 그대로)
+
+| 화면 | 터미널에 켜 둘 명령 | 주소 |
+|---|---|---|
+| Django | `k -n kimchi port-forward service/django 18000:8000` | http://127.0.0.1:18000 |
+| Prometheus | `k -n kimchi port-forward service/prometheus 19090:9090` | http://127.0.0.1:19090/targets |
+| Grafana | `k -n kimchi port-forward service/grafana 13000:3000` | http://127.0.0.1:13000 (admin, 비밀번호는 `.env`의 `GRAFANA_ADMIN_PASSWORD`) |
+
+- Compose의 Grafana와 같이 켜면 같은 알림이 Discord에 두 번 감 → Kubernetes를 쓰는 동안 Compose는 `docker compose stop`
 - 새 DB면 관리자로 로그인 → 카메라 관리(/dashboard/devices/)에서 검사 카메라 `CAM-01` · 감시 카메라 `MON-01`을 등록하고 [사용 중 지정]
 - 카메라 사진은 개발용 시뮬레이터가 만듦 (DEBUG=True일 때만): `k -n kimchi exec deployment/django -- python manage.py simulate_line --minutes 3`
 - AI 시험 스위치(모니터링 실험): `k -n kimchi set env deployment/ai-server AI_TEST_DELAY_MS=2000` → AI Pod가 새로 켜짐, 끝나면 0으로 되돌림

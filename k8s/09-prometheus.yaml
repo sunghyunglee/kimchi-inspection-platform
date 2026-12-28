@@ -1,0 +1,154 @@
+# Prometheus: compose.override.yaml prometheus와 같은 이미지 · 수집 간격(5초) · 보관(2일)
+# 다른 점은 수집 주소뿐: AI 서버 · Worker는 Pod가 늘거나 바뀔 수 있어 주소를 고정하지 않고 Pod마다 찾아 수집
+# PC 브라우저: k -n kimchi port-forward service/prometheus 19090:9090 → http://127.0.0.1:19090/targets
+---
+# Pod마다 수집하려고 만든 주소 2개 (Headless Service: clusterIP None)
+# 이름을 물으면 Ready인 Pod 주소를 모두 돌려줌 → Pod 2개면 수집 대상도 2개
+# 검사 요청용 Service(ai-server)는 Pod 하나로만 이어 주므로 수집에는 쓰지 않음
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-server-metrics
+  namespace: kimchi
+spec:
+  clusterIP: None
+  selector:
+    app: ai-server
+  ports:
+    - name: metrics
+      port: 8001
+      targetPort: 8001
+---
+# Worker 지표 포트 9101 (08-worker.yaml). Worker는 요청을 받지 않아 이 주소만 있음
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-metrics
+  namespace: kimchi
+spec:
+  clusterIP: None
+  selector:
+    app: worker
+  ports:
+    - name: metrics
+      port: 9101
+      targetPort: 9101
+---
+# 수집 설정: monitoring/prometheus.yml(Compose)과 job 이름 · 간격이 같음 → 대시보드 · 알림 식을 그대로 씀
+# 고친 뒤: k apply -f k8s/09-prometheus.yaml && k -n kimchi rollout restart deployment/prometheus
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: kimchi
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      scrape_timeout: 4s
+      evaluation_interval: 5s
+
+    scrape_configs:
+      # Prometheus 자기 자신
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      # AI 서버: AI 처리 시간 · 응답 결과 · CPU. Pod마다 (5초마다 Pod 목록을 다시 봄)
+      - job_name: ai-server
+        metrics_path: /metrics
+        dns_sd_configs:
+          - names: ["ai-server-metrics.kimchi.svc.cluster.local"]
+            type: A
+            port: 8001
+            refresh_interval: 5s
+
+      # Celery Worker: 검사 접수 · 완료 · 대기 시간 · 전체 시간. Pod마다
+      - job_name: worker
+        metrics_path: /metrics
+        dns_sd_configs:
+          - names: ["worker-metrics.kimchi.svc.cluster.local"]
+            type: A
+            port: 9101
+            refresh_interval: 5s
+
+      # Django: Redis 큐 길이. 가져갈 때마다 Redis에 물어보므로 10초마다 (Django가 몇 개든 같은 값)
+      - job_name: pipeline
+        metrics_path: /pipeline-metrics
+        scrape_interval: 10s
+        scrape_timeout: 8s
+        static_configs:
+          - targets: ["django:8000"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: kimchi
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: kimchi
+spec:
+  replicas: 1
+  # 저장공간을 한 Pod만 쓰므로 옛 Pod를 끈 뒤 새 Pod를 켬
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=2d
+          ports:
+            - containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+            periodSeconds: 10
+            failureThreshold: 5
+          # 켠 직후 약 30MiB. 수집 대상이 7개 안팎이라 2일 보관해도 작음
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            # 수집한 값 (Pod를 다시 만들어도 남음)
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: prometheus-data
