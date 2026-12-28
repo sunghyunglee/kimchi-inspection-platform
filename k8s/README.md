@@ -9,6 +9,7 @@ Docker Compose로 돌리던 김치 검사 플랫폼을 Minikube 클러스터 `ki
 - 이미지 6개를 넣어 둠: `kimchi-backend:1.0` · `kimchi-ai-server:1.0-cpu` · `postgres:16` · `redis:7.4` · `prom/prometheus:v3.5.0` · `grafana/grafana:12.1.1-ubuntu`
   (`minikube -p kimchi-k8s image load --daemon <이미지>`)
 - 저장소 맨 위에 `.env`가 있음 (Compose와 같은 파일, 비밀 값을 여기서 읽음)
+- AI 가중치 `ai-server/models/exp6_hsvs04.pt`가 PC에 있음 (Git · 이미지에는 없음)
 - 명령은 저장소 맨 위 폴더에서, 클러스터와 같은 판의 kubectl을 쓰는 `k` 함수로 실행 (터미널마다 한 번)
 
 ```bash
@@ -25,6 +26,11 @@ k() { minikube -p kimchi-k8s kubectl -- --context=kimchi-k8s "$@"; }
 | `02-storage.yaml` | PVC 5개: `postgres-data` · `media` · `ai-models` · `prometheus-data` · `grafana-data` |
 | `03-postgres.yaml` | PostgreSQL Service · Deployment (`postgres:5432`) |
 | `04-redis.yaml` | Redis Service · Deployment (`redis:6379`) |
+| `tools/ai-models-copy.yaml` | 가중치를 PVC `ai-models`에 넣을 때만 잠깐 쓰는 Pod |
+| `05-ai.yaml` | AI 서버 Service · Deployment (`ai-server:8001`, CPU판) |
+| `06-migrate.yaml` | Job `migrate`: DB 표 만들기 + AI 모델 fixture 2개 |
+| `07-django.yaml` | Django Service · Deployment (`django:8000`) |
+| `08-worker.yaml` | Celery Worker · Beat Deployment |
 
 ## 순서
 
@@ -47,6 +53,31 @@ k apply -f k8s/03-postgres.yaml -f k8s/04-redis.yaml
 k -n kimchi rollout status deployment/postgres --timeout=300s
 k -n kimchi rollout status deployment/redis --timeout=300s
 k -n kimchi get pods
+
+# 4. AI 가중치를 PVC에 넣기 (AI 서버보다 먼저: 파일이 없을 때 AI를 켜면 그 자리에 빈 폴더가 생김)
+k apply -f k8s/tools/ai-models-copy.yaml
+k -n kimchi wait --for=condition=Ready pod/ai-models-copy --timeout=120s
+k cp ai-server/models/exp6_hsvs04.pt kimchi/ai-models-copy:/models/exp6_hsvs04.pt
+sha256sum ai-server/models/exp6_hsvs04.pt
+k -n kimchi exec ai-models-copy -- sha256sum /models/exp6_hsvs04.pt
+k -n kimchi delete pod ai-models-copy --now
+
+# 5. AI 서버 (모델을 읽으면 Ready)
+k apply -f k8s/05-ai.yaml
+k -n kimchi rollout status deployment/ai-server --timeout=300s
+
+# 6. DB 표 · AI 모델 (Complete가 되면 다음)
+k apply -f k8s/06-migrate.yaml
+k -n kimchi wait --for=condition=complete job/migrate --timeout=300s
+
+# 7. Django · Worker · Beat
+k apply -f k8s/07-django.yaml -f k8s/08-worker.yaml
+k -n kimchi rollout status deployment/django --timeout=300s
+k -n kimchi rollout status deployment/worker --timeout=300s
+k -n kimchi rollout status deployment/beat --timeout=300s
+
+# 8. 관리자 계정 (새 DB일 때 한 번, 아이디 · 성명 · 비밀번호를 직접 입력)
+k -n kimchi exec -it deployment/django -- python manage.py createsuperuser
 ```
 
 비밀 값은 화면에 찍지 않습니다. 확인은 키 이름만 봅니다:
@@ -55,8 +86,16 @@ k -n kimchi get pods
 k -n kimchi get secret kimchi-secret grafana-secret -o go-template='{{range .items}}{{.metadata.name}}: {{range $k, $v := .data}}{{$k}} {{end}}{{"\n"}}{{end}}'
 ```
 
+## 화면 · 카메라
+
+- PC 브라우저로 Django를 열 때: 터미널 하나에 `k -n kimchi port-forward service/django 18000:8000`을 켜 둔 채 http://127.0.0.1:18000
+- 새 DB면 관리자로 로그인 → 카메라 관리(/dashboard/devices/)에서 검사 카메라 `CAM-01` · 감시 카메라 `MON-01`을 등록하고 [사용 중 지정]
+- 카메라 사진은 개발용 시뮬레이터가 만듦 (DEBUG=True일 때만): `k -n kimchi exec deployment/django -- python manage.py simulate_line --minutes 3`
+- AI 시험 스위치(모니터링 실험): `k -n kimchi set env deployment/ai-server AI_TEST_DELAY_MS=2000` → AI Pod가 새로 켜짐, 끝나면 0으로 되돌림
+
 ## 상태 보기
 
 - Kubernetes Dashboard: `minikube -p kimchi-k8s dashboard --url` (켜 둔 채로 나온 주소를 브라우저에서 엶, 위쪽 namespace에서 `kimchi`)
 - Pod가 Running이 아니면: `k -n kimchi describe pod -l app=<이름>` · `k -n kimchi logs deployment/<이름> --tail=50`
+- migrate Job을 다시 돌릴 때: `k -n kimchi delete job migrate` 뒤 6번 다시
 - 클러스터 끄기: `minikube stop -p kimchi-k8s` (지우는 `minikube delete`는 PVC 데이터까지 지움)
