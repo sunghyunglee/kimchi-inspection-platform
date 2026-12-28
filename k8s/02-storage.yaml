@@ -1,0 +1,69 @@
+# 저장공간 요청(PVC) 5개: Pod를 지우고 다시 만들어도 남아야 하는 데이터
+# Docker 볼륨과 따로인 새 공간 (Compose 데이터는 옮기지 않음)
+# Minikube 기본 저장소(standard)가 요청 즉시 PC 안 노드에 폴더를 만들어 연결함 (Bound)
+# ReadWriteOnce = 노드 1개에서 읽기 · 쓰기. Minikube는 노드가 1개라 여러 Pod가 같이 씀
+---
+# PostgreSQL 데이터 (compose.yaml postgres_data 자리)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: kimchi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+# 검사 카메라 사진 (compose.yaml media 자리): Django · Worker · Beat가 같은 폴더를 씀
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media
+  namespace: kimchi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+# AI 가중치 파일 (compose.yaml은 ./ai-server/models를 바로 연결). .pt는 Git · 이미지에 없어 한 번 복사해 넣음
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-models
+  namespace: kimchi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Prometheus가 모은 값 (compose.override.yaml prometheus_data 자리)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: kimchi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+# Grafana 로그인 계정 · 화면에서 만든 것 (compose.override.yaml grafana_data 자리)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: kimchi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

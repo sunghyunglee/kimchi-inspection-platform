@@ -1,0 +1,54 @@
+# Redis 7.4: Celery 작업 큐 (compose.yaml redis와 같은 이미지)
+# Compose처럼 저장공간 없음: 큐는 잠깐 쓰는 것이고 검사 결과는 PostgreSQL에 남김
+# 다른 Pod는 Service 이름으로 접속: redis:6379 (01-config.yaml CELERY_BROKER_URL)
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: kimchi
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: kimchi
+spec:
+  # 큐는 1개 (2개면 작업이 두 곳에 나뉘어 쌓임)
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4
+          ports:
+            - containerPort: 6379
+          # PING에 PONG이 와야 Ready (compose.yaml healthcheck와 같은 redis-cli ping)
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 6379
+            periodSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
