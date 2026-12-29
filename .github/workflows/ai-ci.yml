@@ -1,6 +1,7 @@
-# AI 서버(FastAPI) 이미지 CI: 모노레포 중 AI 서버만, ai-server · ci 폴더나 이 파일이 바뀔 때만 돈다
+# AI 서버(FastAPI) 이미지 CI: 모노레포 중 AI 서버만, ai-server · ci · deploy 폴더나 이 파일이 바뀔 때만 돈다
 # - PR: 이미지 만들기 → 가짜 7종 모델을 연결해 켜기 → ci/probe.py로 /health · 실제 추론 검사
-# - main에 들어간 뒤: 같은 검사 + 통과한 이미지를 아티팩트로 보관 (EC2 배포에 씀)
+# - main에 들어간 뒤: 같은 검사 + 통과한 이미지를 아티팩트로 보관 → PC의 deploy/watch.sh가 받아 EC2에 배포
+#   (공개 저장소라 배포 job은 두지 않음, 모든 job은 GitHub 서버에서만: deploy/README.md)
 # 진짜 가중치 · 비밀값은 쓰지 않음. 코드 테스트(pytest)는 ci.yml의 ai-server test가 맡음
 # YAML은 언제 · 무엇을 할지 적은 지시서이고, 실제 일은 run: 아래 명령(sh)과 ci/ 폴더의 Python 파일이 함
 name: AI CI
@@ -10,12 +11,14 @@ on:
     paths:
       - "ai-server/**"
       - "ci/**"
+      - "deploy/**"
       - ".github/workflows/ai-ci.yml"
   push:
     branches: [main]
     paths:
       - "ai-server/**"
       - "ci/**"
+      - "deploy/**"
       - ".github/workflows/ai-ci.yml"
 
 # 저장소는 읽기만 (아티팩트 올리기에는 따로 권한이 필요 없음)

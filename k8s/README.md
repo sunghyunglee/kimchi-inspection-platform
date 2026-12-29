@@ -149,6 +149,7 @@ k -n kimchi get secret kimchi-secret grafana-secret ec2-link-secret -o go-templa
 - Worker는 AI 서버를 `http://ec2-link:8001`로 부름 → 터널 Pod가 SSH로 EC2 안 `127.0.0.1:8001`(AI 서버 `kimchi-ai`)에 이어 줌. 사진은 EC2 메모리에서만 쓰이고 결과 JSON만 돌아옴
 - Prometheus의 `ai-server` 수집도 같은 터널 (대시보드 · 알림 식 그대로). 터널이 끊기면 AI 패널이 비고, 검사가 이어서 실패하면 AI_Job_Failures 알림
 - 상태: `k -n kimchi get pod -l app=ec2-link` (READY 1/1 = EC2 AI 서버 /health 응답), `k -n kimchi logs deployment/ec2-link --tail 20`
+- EC2 AI 서버 새 버전은 자동 배포 (`deploy/README.md`): 컨테이너를 바꾸는 몇 초 동안 터널 Pod가 잠깐 0/1이 될 수 있고, 터널은 다시 켜지 않아도 이어짐
 - EC2를 다시 켜 IP가 바뀌면: PC의 `~/.config/kimchi14/target` IP와 `~/.ssh/known_hosts`(서버 지문을 확인한 뒤)를 고친 다음
 
 ```bash
