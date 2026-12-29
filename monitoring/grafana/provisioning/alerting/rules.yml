@@ -1,7 +1,7 @@
 # Grafana 알림 규칙 3개 (Discord로 보냄)
 #   Queue_Wait_High: 최근 1분 평균 대기(접수 → Worker 시작)가 10초 넘음 = 라인 처리가 밀림
 #   Worker_Down: 지표를 읽은 Worker가 30초 넘게 하나도 없음 = Worker 멈춤 (Kubernetes에서 Worker Pod 0개 포함)
-#   AI_Job_Failures: AI 서버 호출이 4번 모두 실패해 끝난 검사가 최근 5분에 3건 이상 = AI 서버 멈춤 · 계속 오류
+#   AI_Job_Failures: AI 서버 호출이 4번 모두 실패해 끝난 검사가 최근 5분에 3건 이상 = AI 서버 멈춤 · 계속 오류 · EC2로 가는 터널 끊김
 # 감시 카메라 끊김 · 검사 공백은 작업자 화면 경보가 이미 알려 주므로 여기서 다시 보내지 않음
 # 알림 설정 파일은 Grafana가 켜질 때만 읽음 → 고친 뒤 docker compose restart grafana
 #   Kubernetes는 ConfigMap grafana-alerting을 다시 만든 뒤 k -n kimchi rollout restart deployment/grafana (k8s/README.md)
@@ -129,7 +129,8 @@ groups:
           description: >-
             AI 서버 호출이 4번 모두 실패해 끝난 검사가 이어지고 있습니다 (AI 서버 멈춤 또는 계속 오류).
             확인: Compose는 docker compose ps ai-server · docker compose logs --tail 50 ai-server (멈춰 있으면 docker compose up -d --wait ai-server),
-            Kubernetes는 k -n kimchi get deployment ai-server · k -n kimchi logs deployment/ai-server --tail 50.
+            Kubernetes는 EC2로 가는 터널 k -n kimchi get pod -l app=ec2-link · k -n kimchi logs deployment/ec2-link --tail 20,
+            EC2 안에서 docker ps · docker logs --tail 50 kimchi-ai (로컬 AI 서버로 되돌렸으면 k -n kimchi logs deployment/ai-server --tail 50).
             대시보드 7 작업 실패율 · AI 오류율과 6 AI 처리를 보세요.
           __dashboardUid__: kimchi-pipeline
           __panelId__: "7"

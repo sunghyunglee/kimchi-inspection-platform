@@ -1,0 +1,123 @@
+# EC2 AI 서버로 가는 SSH 터널: Worker · Prometheus가 http://ec2-link:8001을 부르면 EC2 안 127.0.0.1:8001(AI 서버 kimchi-ai)로 이어 줌
+# EC2는 SSH(22)만 열려 있어 AI 서버 포트를 밖에서 바로 부를 수 없음 → 클러스터 안 Pod 하나가 ssh -L로 이어 줌
+# 사진은 이 길로 EC2에 가서 메모리에서만 추론되고, 결과 JSON만 돌아옴 (판정 · 저장은 PC)
+# 접속 정보(키 · EC2 주소 · 서버 지문)는 Git에 없음: PC 설정 파일에서 Secret ec2-link-secret으로 만듦 (ec2_link_secret.py, README.md 순서 5-1)
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ec2-link
+  namespace: kimchi
+spec:
+  selector:
+    app: ec2-link
+  ports:
+    - port: 8001
+      targetPort: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ec2-link
+  namespace: kimchi
+spec:
+  # SSH 연결 하나면 충분 (EC2 AI 서버도 1개)
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ec2-link
+  template:
+    metadata:
+      labels:
+        app: ec2-link
+    spec:
+      # 일반 사용자(uid 1000)로 실행. Secret 파일은 그룹 1000만 읽게 연결 (fsGroup)
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: ssh
+          image: kimchi-ec2-link:1.0
+          imagePullPolicy: Never
+          env:
+            - name: EC2_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: ec2-link-secret
+                  key: EC2_HOST
+          # ssh 옵션 (이미지 ENTRYPOINT가 ssh)
+          args:
+            # 명령은 실행하지 않고 포트만 이어 줌
+            - -N
+            # 이미지 안 ssh 설정 파일은 읽지 않고 아래 옵션만 씀
+            - -F
+            - /dev/null
+            - -i
+            - /etc/ec2-link/ssh_key
+            - -o
+            - IdentitiesOnly=yes
+            # 비밀번호 · 지문 질문 없이: 물을 것이 생기면 접속하지 않고 끝냄
+            - -o
+            - BatchMode=yes
+            # 서버 지문이 PC에서 확인한 것(Secret의 known_hosts)과 같을 때만 접속
+            # EC2 IP가 바뀌어도 같은 이름 kimchi-ec2로 비교 → known_hosts는 그대로, EC2_HOST만 바뀜
+            - -o
+            - StrictHostKeyChecking=yes
+            - -o
+            - UserKnownHostsFile=/etc/ec2-link/known_hosts
+            - -o
+            - HostKeyAlias=kimchi-ec2
+            # 포트를 못 열면 바로 끝냄
+            - -o
+            - ExitOnForwardFailure=yes
+            # 15초마다 연결 확인, 3번 답이 없으면 끝냄 → 컨테이너가 다시 켜져 이어 붙음
+            - -o
+            - ServerAliveInterval=15
+            - -o
+            - ServerAliveCountMax=3
+            - -o
+            - ConnectTimeout=10
+            # Pod의 8001 → EC2 안 127.0.0.1:8001
+            - -L
+            - 0.0.0.0:8001:127.0.0.1:8001
+            - ubuntu@$(EC2_HOST)
+          ports:
+            - containerPort: 8001
+          # 터널 너머 EC2 AI 서버의 /health가 200이어야 Ready → 그때부터 Service가 요청을 넘김
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            periodSeconds: 10
+            timeoutSeconds: 5
+          # SSH 하나만 도는 작은 컨테이너
+          resources:
+            requests:
+              cpu: 20m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          # 권한 올리기 · 파일 쓰기 없이 (ssh는 Secret 파일을 읽기만 함)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: ec2-link
+              mountPath: /etc/ec2-link
+              readOnly: true
+      volumes:
+        - name: ec2-link
+          secret:
+            secretName: ec2-link-secret
+            # 키 · 서버 지문 파일 2개만 (EC2_HOST는 환경변수로). 그룹만 읽기
+            items:
+              - key: ssh_key
+                path: ssh_key
+              - key: known_hosts
+                path: known_hosts
+            defaultMode: 0440
