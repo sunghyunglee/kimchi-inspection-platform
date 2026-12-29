@@ -1,10 +1,12 @@
 # Prometheus: compose.override.yaml prometheus와 같은 이미지 · 수집 간격(5초) · 보관(2일)
-# 다른 점은 수집 주소뿐: AI 서버 · Worker는 Pod가 늘거나 바뀔 수 있어 주소를 고정하지 않고 Pod마다 찾아 수집
+# 다른 점은 수집 주소뿐: Worker는 Pod가 늘거나 바뀔 수 있어 주소를 고정하지 않고 Pod마다 찾아 수집
+# AI 서버는 EC2에 있어 터널 ec2-link 한 곳에서 수집 (12-ec2-link.yaml)
 # PC 브라우저: k -n kimchi port-forward service/prometheus 19090:9090 → http://127.0.0.1:19090/targets
 ---
 # Pod마다 수집하려고 만든 주소 2개 (Headless Service: clusterIP None)
 # 이름을 물으면 Ready인 Pod 주소를 모두 돌려줌 → Pod 2개면 수집 대상도 2개
 # 검사 요청용 Service(ai-server)는 Pod 하나로만 이어 주므로 수집에는 쓰지 않음
+# ai-server-metrics는 로컬 AI 서버로 되돌릴 때 씀 (아래 ai-server 수집의 주석)
 apiVersion: v1
 kind: Service
 metadata:
@@ -54,14 +56,17 @@ data:
         static_configs:
           - targets: ["localhost:9090"]
 
-      # AI 서버: AI 처리 시간 · 응답 결과 · CPU. Pod마다 (5초마다 Pod 목록을 다시 봄)
+      # AI 서버: AI 처리 시간 · 응답 결과 · CPU. EC2 AI 서버를 터널 ec2-link로 가져감 (job 이름은 그대로)
+      # 로컬 AI 서버로 되돌릴 때는 static_configs 대신 아래 주석의 dns_sd_configs (Pod마다)
       - job_name: ai-server
         metrics_path: /metrics
-        dns_sd_configs:
-          - names: ["ai-server-metrics.kimchi.svc.cluster.local"]
-            type: A
-            port: 8001
-            refresh_interval: 5s
+        static_configs:
+          - targets: ["ec2-link:8001"]
+        # dns_sd_configs:
+        #   - names: ["ai-server-metrics.kimchi.svc.cluster.local"]
+        #     type: A
+        #     port: 8001
+        #     refresh_interval: 5s
 
       # Celery Worker: 검사 접수 · 완료 · 대기 시간 · 전체 시간. Pod마다
       - job_name: worker
