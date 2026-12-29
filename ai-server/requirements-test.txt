@@ -1,7 +1,10 @@
-fastapi==0.168.1
+# 테스트용 = 서버 실행 목록 + 테스트 도구 (도구가 쓰는 패키지까지 모두 적음: uv pip sync는 적힌 것만 설치)
+# PC .venv와 CI 모두 이 파일
+-r requirements.txt
+httpcore2==2.18.1
 httpx2==2.18.1
-numpy==2.4.6
-opencv-python-headless==5.1.0.95
-prometheus-client==0.27.0
+iniconfig==2.3.1
+pluggy==1.7.0
+pygments==2.21.1
 pytest==9.2.0
-python-multipart==0.0.34
+truststore==0.10.5

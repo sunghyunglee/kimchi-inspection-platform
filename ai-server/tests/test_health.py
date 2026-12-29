@@ -1,8 +1,5 @@
-import sys
-import types
-
 import main
-from conftest import FakeModel
+from conftest import FakeSession
 from fastapi.testclient import TestClient
 from models import yolo_model
 
@@ -17,31 +14,47 @@ def test_health_without_model_is_503(client):
 
 
 def test_health_with_model(client, use_model):
-    use_model(FakeModel())
+    use_model(FakeSession())
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "model_key": "kimchi-yolo11n-640-tmp1"}
 
 
+def use_weight_file(monkeypatch, tmp_path, session):
+    # 파일은 있고, ONNX Runtime이 그 파일을 읽으면 session이 나오게
+    weight = tmp_path / "w.onnx"
+    weight.write_bytes(b"x")
+    monkeypatch.setattr(yolo_model, "MODEL_PATH", weight)
+    monkeypatch.setattr(
+        yolo_model.ort, "InferenceSession", lambda path, providers: session
+    )
+
+
 def test_load_model_without_file_is_none(monkeypatch, tmp_path):
-    monkeypatch.setattr(yolo_model, "MODEL_PATH", tmp_path / "none.pt")
+    monkeypatch.setattr(yolo_model, "MODEL_PATH", tmp_path / "none.onnx")
     assert yolo_model.load_model() is None
 
 
+def test_load_model_reads_session(monkeypatch, tmp_path):
+    session = FakeSession()
+    use_weight_file(monkeypatch, tmp_path, session)
+    assert yolo_model.load_model() is session
+
+
 def test_load_model_rejects_wrong_class_numbers(monkeypatch, tmp_path):
-    weight = tmp_path / "w.pt"
-    weight.write_bytes(b"x")
-    monkeypatch.setattr(yolo_model, "MODEL_PATH", weight)
-    eight = types.SimpleNamespace(names={i: str(i) for i in range(8)})
-    fake_ultralytics = types.SimpleNamespace(YOLO=lambda path: eight)
-    monkeypatch.setitem(sys.modules, "ultralytics", fake_ultralytics)
+    use_weight_file(monkeypatch, tmp_path, FakeSession(classes=8))
+    assert yolo_model.load_model() is None
+
+
+def test_load_model_rejects_fixed_input_size(monkeypatch, tmp_path):
+    # 640 정사각으로 고정해 변환한 파일은 .pt와 점수가 달라서 받지 않음
+    use_weight_file(monkeypatch, tmp_path, FakeSession(input_size=(640, 640)))
     assert yolo_model.load_model() is None
 
 
 def test_startup_warms_up_once(monkeypatch):
-    fake = FakeModel()
+    fake = FakeSession()
     monkeypatch.setattr(yolo_model, "model", fake)
     with TestClient(main.app):
         pass
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["imgsz"] == 640
+    assert fake.calls == [(1, 3, 640, 640)]

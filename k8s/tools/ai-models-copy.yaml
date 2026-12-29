@@ -9,7 +9,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: copy
-      image: kimchi-ai-server:1.0-cpu
+      image: kimchi-ai-server:2.0
       imagePullPolicy: Never
       command: ["sleep", "600"]
       volumeMounts:

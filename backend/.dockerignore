@@ -12,3 +12,7 @@ staticfiles/
 # Celery Beat 일정 기록 · 로그
 celerybeat-schedule*
 *.log
+# AI 가중치: .pt는 PC에서 .onnx로 바꿀 때만 씀 (export_onnx · compare_onnx), 이미지에 넣지 않음
+weights/
+**/*.pt
+**/*.onnx

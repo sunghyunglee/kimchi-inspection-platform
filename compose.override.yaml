@@ -1,6 +1,5 @@
 # 모니터링: compose.yaml의 컨테이너 6개 위에 Prometheus · Grafana 2개를 더함 (모두 8개)
 # docker compose가 같은 폴더의 compose.yaml과 이 파일을 자동으로 합쳐 읽음 (따로 적을 것 없음)
-# 단, .env의 COMPOSE_FILE 줄(GPU판)을 켜면 자동으로 안 읽히므로 그 줄에 이 파일도 같이 적어 둠
 # PC 브라우저: Prometheus http://127.0.0.1:9090 · Grafana http://127.0.0.1:3000
 services:
   # 2. Worker (compose.yaml)에 지표 설정 2가지만 덧붙임. 실행 명령 등 나머지는 compose.yaml 그대로
