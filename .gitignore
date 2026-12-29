@@ -16,6 +16,11 @@ backend/staticfiles/
 .env
 *.env
 
+# 배포 파일 · 키 (AI 서버 이미지 압축 파일, AWS 키 파일은 저장소에 넣지 않음)
+*.pem
+*.tar
+*.tar.gz
+
 # IDE
 .vscode/
 .idea/
