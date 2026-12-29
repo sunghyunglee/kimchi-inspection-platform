@@ -64,7 +64,7 @@ def load_model():
     .onnx 파일을 ONNX Runtime 세션으로 읽고 두 가지를 확인
     - 파일 안 Class 번호가 0~6인지
     - 입력 크기가 자유인지 (dynamic으로 변환한 파일. 640 정사각으로 고정한 파일은 .pt와 점수가 달라짐)
-    파일이 없거나 확인에 걸리면 None (서버는 켜지고 /health가 503)
+    파일이 없거나, 읽지 못하거나, 확인에 걸리면 None (서버는 켜지고 /health가 503)
     """
     if not MODEL_PATH.is_file():
         log_event(
@@ -75,7 +75,20 @@ def load_model():
             error="가중치 파일 없음",
         )
         return None
-    session = ort.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
+    try:
+        session = ort.InferenceSession(
+            str(MODEL_PATH), providers=["CPUExecutionProvider"]
+        )
+    except Exception as error:
+        # 깨졌거나 ONNX가 아닌 파일은 ONNX Runtime이 예외를 냄 (복사하다 끊긴 파일 등)
+        log_event(
+            logger,
+            "model.load_failed",
+            logging.ERROR,
+            file=MODEL_PATH,
+            error=f"가중치 파일을 읽지 못함 ({error})",
+        )
+        return None
     names = read_names(session)
     if sorted(names) != sorted(CLASS_NAMES):
         log_event(

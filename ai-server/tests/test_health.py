@@ -35,6 +35,14 @@ def test_load_model_without_file_is_none(monkeypatch, tmp_path):
     assert yolo_model.load_model() is None
 
 
+def test_load_model_with_broken_file_is_none(monkeypatch, tmp_path):
+    # 깨진 파일은 진짜 ONNX Runtime이 예외를 냄. 서버가 꺼지지 않게 None으로 돌려줌
+    weight = tmp_path / "broken.onnx"
+    weight.write_bytes(b"not an onnx file")
+    monkeypatch.setattr(yolo_model, "MODEL_PATH", weight)
+    assert yolo_model.load_model() is None
+
+
 def test_load_model_reads_session(monkeypatch, tmp_path):
     session = FakeSession()
     use_weight_file(monkeypatch, tmp_path, session)
