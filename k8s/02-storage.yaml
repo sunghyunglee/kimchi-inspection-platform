@@ -29,7 +29,7 @@ spec:
     requests:
       storage: 1Gi
 ---
-# AI 가중치 파일 (compose.yaml은 ./ai-server/models를 바로 연결). .pt는 Git · 이미지에 없어 한 번 복사해 넣음
+# AI 가중치 파일 (compose.yaml은 ./ai-server/models를 바로 연결). .onnx는 Git · 이미지에 없어 한 번 복사해 넣음
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

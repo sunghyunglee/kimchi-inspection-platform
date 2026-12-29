@@ -8,7 +8,7 @@ import logging
 import main
 import pytest
 from api import predict
-from conftest import FakeModel
+from conftest import FakeSession
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from test_logs import lines
@@ -58,7 +58,7 @@ def test_metrics_page_not_in_api_docs(client):
 
 
 def test_success_counts_pipeline_and_zero_delay(client, use_model):
-    use_model(FakeModel([[100, 50, 300, 260, 0.9, 1]]))
+    use_model(FakeSession([[200, 167, 100, 105, 1, 0.9]]))
     before = snapshot()
     assert post(client, jpeg(sharp_photo())).status_code == 200
     # 스위치가 꺼져 있어도 ai_delay는 1건(0초 가까이)으로 남음 (자료와 같음)
@@ -72,7 +72,7 @@ def test_success_counts_pipeline_and_zero_delay(client, use_model):
 
 
 def test_inference_error_counts_result_without_pipeline(client, use_model):
-    use_model(FakeModel(error=RuntimeError("boom")))
+    use_model(FakeSession(error=RuntimeError("boom")))
     before = snapshot()
     assert post(client, jpeg(sharp_photo())).status_code == 500
     changed = changes(before)
@@ -82,7 +82,7 @@ def test_inference_error_counts_result_without_pipeline(client, use_model):
 
 
 def test_missing_form_field_counts_invalid_request(client, use_model):
-    use_model(FakeModel([]))
+    use_model(FakeSession([]))
     before = snapshot()
     form = {k: v for k, v in FORM.items() if k != "request_key"}
     assert post(client, jpeg(sharp_photo()), form).status_code == 422
@@ -92,7 +92,7 @@ def test_missing_form_field_counts_invalid_request(client, use_model):
 def test_delay_switch_waits_before_inference(client, use_model, monkeypatch):
     # 50ms 기다림 → ai_delay에 0.05초 이상, 응답 elapsed_ms(실제 처리)에는 안 들어감
     monkeypatch.setattr(predict, "TEST_DELAY_MS", 50)
-    use_model(FakeModel([]))
+    use_model(FakeSession([]))
     before = REGISTRY.get_sample_value(
         "kimchi_stage_duration_seconds_sum", {"stage": "ai_delay"}
     )
@@ -108,7 +108,7 @@ def test_delay_switch_waits_before_inference(client, use_model, monkeypatch):
 def test_error_switch_answers_503_test_error(client, use_model, monkeypatch, caplog):
     # 비율 1 = 매번 오류. 모델은 부르지 않고, 경고 로그 1줄
     monkeypatch.setattr(predict, "TEST_ERROR_RATE", 1.0)
-    fake = use_model(FakeModel([]))
+    fake = use_model(FakeSession([]))
     before = snapshot()
     with caplog.at_level(logging.INFO, logger="ai-server"):
         response = post(client, jpeg(sharp_photo()))

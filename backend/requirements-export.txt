@@ -1,0 +1,10 @@
+# PC 전용: .pt → .onnx 변환 · 결과 비교 (python manage.py export_onnx · compare_onnx)
+# backend .venv에만 설치: uv pip install -r requirements-export.txt
+# Django 이미지 · CI에는 넣지 않음 (PyTorch가 GB 단위로 큼). AI 서버는 .onnx만 읽음
+-r requirements.txt
+torch==2.15.0
+torchvision==0.29.2
+ultralytics==8.4.229
+onnx==1.20.0
+onnxslim==0.1.101
+onnxruntime==1.32.0

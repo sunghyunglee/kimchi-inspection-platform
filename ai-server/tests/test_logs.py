@@ -5,7 +5,7 @@
 import json
 import logging
 
-from conftest import FakeModel
+from conftest import FakeSession
 from logs import JsonFormatter
 from test_predict import jpeg, post, sharp_photo
 
@@ -21,7 +21,7 @@ def lines(caplog, event):
 
 
 def test_predict_logs_one_json_line(client, use_model, caplog):
-    use_model(FakeModel([[100, 50, 300, 260, 0.9, 1]]))
+    use_model(FakeSession([[200, 167, 100, 105, 1, 0.9]]))
     with caplog.at_level(logging.INFO, logger="ai-server"):
         body = post(client, jpeg(sharp_photo())).json()
     [line] = lines(caplog, "predict.done")
@@ -37,7 +37,7 @@ def test_predict_logs_one_json_line(client, use_model, caplog):
 
 
 def test_predict_error_logs_exception(client, use_model, caplog):
-    use_model(FakeModel(error=RuntimeError("boom")))
+    use_model(FakeSession(error=RuntimeError("boom")))
     with caplog.at_level(logging.INFO, logger="ai-server"):
         assert post(client, jpeg(sharp_photo())).status_code == 500
     [line] = lines(caplog, "predict.error")

@@ -70,17 +70,15 @@ services:
       redis:
         condition: service_healthy
 
-  # 4. FastAPI AI 서버 (YOLO 추론). 컨테이너끼리만 씀: http://ai-server:8001
-  # 기본은 CPU판. GPU판은 compose.gpu.yaml을 겹쳐 읽음 (.env의 COMPOSE_FILE 한 줄)
+  # 4. FastAPI AI 서버 (YOLO 추론, ONNX Runtime CPU). 컨테이너끼리만 씀: http://ai-server:8001
   ai-server:
     build:
       context: ./ai-server
       dockerfile: Dockerfile
-      args:
-        AI_DEVICE: cpu
-    image: kimchi-ai-server:1.0-cpu
+    image: kimchi-ai-server:2.0
     volumes:
-      # 가중치 (models/yolo_model.py가 /app/models/exp6_hsvs04.pt를 읽음), 읽기 전용
+      # 가중치 (models/yolo_model.py가 /app/models/exp6_hsvs04.onnx를 읽음), 읽기 전용
+      # .onnx는 backend 폴더에서 python manage.py export_onnx로 만듦 (Git · 이미지에 없음)
       - ./ai-server/models:/app/models:ro
     healthcheck:
       # 모델을 읽어야 200 (없으면 503 → unhealthy, Worker가 켜지지 않음)

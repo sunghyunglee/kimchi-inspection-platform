@@ -6,10 +6,10 @@ Docker Compose로 돌리던 김치 검사 플랫폼을 Minikube 클러스터 `ki
 ## 준비
 
 - Minikube 클러스터 `kimchi-k8s`가 켜져 있음 (`minikube -p kimchi-k8s status`)
-- 이미지 6개를 넣어 둠: `kimchi-backend:1.0` · `kimchi-ai-server:1.0-cpu` · `postgres:16` · `redis:7.4` · `prom/prometheus:v3.5.0` · `grafana/grafana:12.1.1-ubuntu`
+- 이미지 6개를 넣어 둠: `kimchi-backend:1.0` · `kimchi-ai-server:2.0` · `postgres:16` · `redis:7.4` · `prom/prometheus:v3.5.0` · `grafana/grafana:12.1.1-ubuntu`
   (`minikube -p kimchi-k8s image load --daemon <이미지>`)
 - 저장소 맨 위에 `.env`가 있음 (Compose와 같은 파일, 비밀 값을 여기서 읽음)
-- AI 가중치 `ai-server/models/exp6_hsvs04.pt`가 PC에 있음 (Git · 이미지에는 없음)
+- AI 가중치 `ai-server/models/exp6_hsvs04.onnx`가 PC에 있음 (Git · 이미지에는 없음, backend 폴더에서 `python manage.py export_onnx`로 만듦)
 - 명령은 저장소 맨 위 폴더에서, 클러스터와 같은 판의 kubectl을 쓰는 `k` 함수로 실행 (터미널마다 한 번)
 
 ```bash
@@ -27,7 +27,7 @@ k() { minikube -p kimchi-k8s kubectl -- --context=kimchi-k8s "$@"; }
 | `03-postgres.yaml` | PostgreSQL Service · Deployment (`postgres:5432`) |
 | `04-redis.yaml` | Redis Service · Deployment (`redis:6379`) |
 | `tools/ai-models-copy.yaml` | 가중치를 PVC `ai-models`에 넣을 때만 잠깐 쓰는 Pod |
-| `05-ai.yaml` | AI 서버 Service · Deployment (`ai-server:8001`, CPU판) |
+| `05-ai.yaml` | AI 서버 Service · Deployment (`ai-server:8001`, ONNX Runtime CPU) |
 | `06-migrate.yaml` | Job `migrate`: DB 표 만들기 + AI 모델 fixture 2개 |
 | `07-django.yaml` | Django Service · Deployment (`django:8000`) |
 | `08-worker.yaml` | Celery Worker · Beat Deployment |
@@ -60,9 +60,9 @@ k -n kimchi get pods
 # 4. AI 가중치를 PVC에 넣기 (AI 서버보다 먼저: 파일이 없을 때 AI를 켜면 그 자리에 빈 폴더가 생김)
 k apply -f k8s/tools/ai-models-copy.yaml
 k -n kimchi wait --for=condition=Ready pod/ai-models-copy --timeout=120s
-k cp ai-server/models/exp6_hsvs04.pt kimchi/ai-models-copy:/models/exp6_hsvs04.pt
-sha256sum ai-server/models/exp6_hsvs04.pt
-k -n kimchi exec ai-models-copy -- sha256sum /models/exp6_hsvs04.pt
+k cp ai-server/models/exp6_hsvs04.onnx kimchi/ai-models-copy:/models/exp6_hsvs04.onnx
+sha256sum ai-server/models/exp6_hsvs04.onnx
+k -n kimchi exec ai-models-copy -- sha256sum /models/exp6_hsvs04.onnx
 k -n kimchi delete pod ai-models-copy --now
 
 # 5. AI 서버 (모델을 읽으면 Ready)
