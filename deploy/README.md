@@ -17,6 +17,8 @@ main 반영 → AI CI (GitHub 서버: 이미지 · 가짜 모델 추론 검사 �
 
 TAG = `커밋SHA-실행번호-시도번호` (ai-ci.yml과 같음). EC2에서 도는 이미지 태그의 앞부분이 `git rev-parse HEAD`와 같으면 그 커밋이 배포된 것
 
+이미지 라벨 `org.opencontainers.image.revision`에도 같은 커밋 SHA가 들어 있음 (ai-ci.yml이 넣고 검사). EC2에서 확인: `sudo docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' kimchi-ai` (라벨을 넣기 전에 만든 이미지는 빈 값)
+
 ## 미리 있어야 하는 것
 
 - EC2: 수동 배포를 한 번 끝낸 상태 (`kimchi-ai` 컨테이너, `~/kimchi14/current`, 가중치 `~/kimchi14/models/exp6_hsvs04.onnx`)
