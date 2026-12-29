@@ -59,15 +59,20 @@ jobs:
           python ci/make_probe_model.py "$PROBE_MODEL"
 
       - name: 이미지 만들기
-        run: docker build --platform linux/amd64 -t "$IMAGE:$TAG" ai-server
+        # REVISION = 이 실행의 커밋 SHA → 이미지 라벨 org.opencontainers.image.revision (EC2에서 어느 커밋인지 확인)
+        run: docker build --platform linux/amd64 --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE:$TAG" ai-server
 
-      - name: 이미지 확인 (1GB 미만, PyTorch 없음)
-        # EC2(메모리 1GiB)에 올릴 이미지라 크기와 무거운 라이브러리가 다시 들어오는 것을 막음
+      - name: 이미지 확인 (1GB 미만, PyTorch 없음, 커밋 표시)
+        # EC2(메모리 1GiB)에 올릴 이미지라 크기와 무거운 라이브러리가 다시 들어오는 것을 막고,
+        # 이미지 라벨의 커밋이 이 실행의 커밋과 같은지 봄
         run: |
           size=$(docker image inspect "$IMAGE:$TAG" --format '{{.Size}}')
           echo "이미지 크기: $((size / 1000000))MB"
           test "$size" -lt 1000000000
           docker run --rm "$IMAGE:$TAG" python -c "import importlib.util as u, sys; found = [n for n in ('torch', 'ultralytics') if u.find_spec(n)]; print('PyTorch · Ultralytics:', found or '없음'); sys.exit(1 if found else 0)"
+          revision=$(docker image inspect "$IMAGE:$TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          echo "이미지 커밋 표시: $revision"
+          test "$revision" = "$GITHUB_SHA"
 
       - name: AI 서버 켜기
         # 가중치 한 파일만 읽기 전용으로 연결 (EC2와 같은 방식), 포트는 이 컴퓨터 안에서만 열림

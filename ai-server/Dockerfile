@@ -22,3 +22,8 @@ EXPOSE 8001
 
 # PC에서 쓰던 uvicorn 실행. 다른 컨테이너에서 들어오게 0.0.0.0
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]
+
+# 어느 커밋으로 만든 이미지인지 표시 (OCI 표준 라벨): CI가 커밋 SHA를 넘기고, PC에서 그냥 만들면 local
+# 맨 끝에 두어 커밋이 바뀌어도 위의 층(라이브러리 설치 등)은 캐시를 그대로 씀
+ARG REVISION=local
+LABEL org.opencontainers.image.revision=$REVISION
