@@ -88,7 +88,8 @@ def predict_image(
     captured_at: str = Form(...),
 ):
     """
-    사진 1장 추론. 폼 4칸은 로그로 요청을 찾는 데만 씀 (frame_ref를 파일 경로로 쓰지 않음)
+    사진 1장 추론. 폼 4칸은 추론에 쓰지 않음 (frame_ref를 파일 경로로 쓰지 않음)
+    request_key · device_code는 로그로 요청을 찾는 데 쓰고, frame_ref · captured_at은 받기만 함
     """
     model = yolo_model.model
     if model is None:
@@ -118,7 +119,7 @@ def predict_image(
         image = read_image(data)
         if image is None:
             return predict_error(400, "invalid_image", "사진을 읽을 수 없습니다")
-        detections = detect(model, image)
+        detections = detect(model, image, request_key)
         quality = frame_quality(data)
     except Exception:
         log_event(

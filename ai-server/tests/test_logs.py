@@ -45,3 +45,14 @@ def test_predict_error_logs_exception(client, use_model, caplog):
     assert line["request_key"] == "rk-1"
     assert "RuntimeError: boom" in line["error"]
     assert lines(caplog, "predict.done") == []
+
+
+def test_dropped_box_log_has_request_key(client, use_model, caplog):
+    # 너비가 0인 박스는 버려지고, 그 로그도 request_key로 요청과 이어짐
+    use_model(FakeSession([[200, 167, 0, 105, 1, 0.9]]))
+    with caplog.at_level(logging.INFO, logger="ai-server"):
+        body = post(client, jpeg(sharp_photo())).json()
+    assert body["detections"] == []
+    [line] = lines(caplog, "predict.box_dropped")
+    assert line["level"] == "WARNING"
+    assert line["request_key"] == "rk-1"

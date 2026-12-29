@@ -158,10 +158,11 @@ def run_predict(session, image):
     ]
 
 
-def detect(model, image):
+def detect(model, image, request_key=None):
     """
     추론 결과 → 응답 약속 모양. bbox는 원본 사진 픽셀 [x1, y1, x2, y2]
     대응표에 없는 번호나 넓이가 0인 박스는 버리고 로그 (한 박스 때문에 요청 전체가 FAILED 되지 않게)
+    request_key는 버린 박스 로그를 그 요청과 잇는 데만 씀
     """
     height, width = image.shape[:2]
     detections = []
@@ -175,6 +176,7 @@ def detect(model, image):
                 logger,
                 "predict.box_dropped",
                 logging.WARNING,
+                request_key=request_key,
                 class_id=class_id,
                 bbox=box,
             )
