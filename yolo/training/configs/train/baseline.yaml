@@ -1,4 +1,4 @@
-# 베이스라인 (split_v1). 모델·입력 크기는 개선 단계에서도 고정: yolo11n · 640
+# 베이스라인 (split_v1, 라벨 기준서 v1.7.3). 모델·입력 크기는 개선 단계에서도 고정: yolo11n · 640
 data: data/yolo/split_v1/data.yaml
 model: yolo11n.pt
 imgsz: 640

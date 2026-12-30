@@ -4,6 +4,8 @@
 - 설정 파일에 data·model이 있고, 결과 폴더를 정하는 project·name·exist_ok는 없음
 - data.yaml에 test·bridge가 없음 (학습·모델 비교 중에는 Test를 보지 않는다)
 - 데이터셋의 train·val 사진 목록이 봉인(seal.json)과 같음 (SHA-256). 봉인은 data.yaml의 split_config가 가리키는 분할
+  - 합성 데이터셋(data.yaml에 synth)이면: train = 봉인 Train 그대로 + synth.json에 적힌 합성 사진만,
+    합성 재료(조각·배경)도 전부 봉인 Train 사진이어야 함 (detector/synth.py)
 - 같은 이름의 결과 폴더가 아직 없음 (덮어쓰지 않는다)
 
 끝나면 runs/<이름>/run_info.json 에 설정·데이터 해시·환경·시간을 남긴다.
@@ -50,14 +52,32 @@ def check_dataset(data_yaml: Path, seal: dict) -> dict[str, str]:
     if locked:
         raise PermissionError(f"data.yaml에 {locked}가 있음. 학습에는 train·val만 쓴다")
 
+    synth = json.loads(project_path(data["synth"]).read_text(encoding="utf-8")) if "synth" in data else None
     root = Path(data["path"])
     hashes = {}
     for s in TRAIN_SETS:
         names = [p.name for p in (root / data[s]).iterdir()]
+        if s == "train" and synth:
+            names = check_synth(names, synth, seal)
+            hashes["synth"] = list_hash(synth["synth_images"])
         hashes[s] = list_hash(names)
         if hashes[s] != seal["list_sha256"][s]:
             raise ValueError(f"{s} 사진 목록이 봉인({seal['version']})과 다름. python -m detector.dataset 으로 다시 만든다")
     return hashes
+
+
+def check_synth(names: list[str], synth: dict, seal: dict) -> list[str]:
+    """합성 사진을 뺀 Train 목록을 돌려준다. 합성 기록이 이 봉인에서 나왔고 재료가 전부 Train인지 확인한다."""
+    if synth["train_list_sha256"] != seal["list_sha256"]["train"]:
+        raise ValueError(f"합성 {synth['name']}은 다른 봉인에서 만들어짐. python -m detector.synth 로 다시 만든다")
+    made = set(synth["synth_images"])
+    if not made <= set(names):
+        raise ValueError(f"합성 {synth['name']}: 기록된 합성 사진이 train 폴더에 다 있지 않음")
+    originals = [n for n in names if n not in made]
+    outside = sorted(set(synth["sources"]) - set(originals))
+    if outside:
+        raise ValueError(f"합성 재료에 Train 밖 사진이 있음 {outside[:3]}. 학습하지 않는다")
+    return originals
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -94,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         "config": str(args.config),
         "settings": cfg,
         "split_version": seal["version"],
+        "synth": yaml.safe_load(data_yaml.read_text(encoding="utf-8")).get("synth"),
         "list_sha256": hashes,
         "best_weight": str(run_dir / "weights" / "best.pt"),
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",

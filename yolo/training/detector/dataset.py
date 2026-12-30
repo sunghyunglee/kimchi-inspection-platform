@@ -9,8 +9,8 @@ data/yolo/<version>/
 - 기본은 train·val만 만든다. test·bridge는 --open 으로 명시할 때만 만든다.
 - 다시 실행하면 만들려는 세트 폴더만 지우고 새로 만든다. 원본·봉인 결과는 건드리지 않는다.
 
-    python -m detector.dataset  # configs/split.yaml
-    python -m detector.dataset --config configs/<다른 분할>.yaml  # 다른 분할
+    python -m detector.dataset                                   # configs/split.yaml (split_v4)
+    python -m detector.dataset --config configs/split_v0.yaml    # 다른 분할
     python -m detector.dataset --open test --purpose "최종 모델 Test 1회 평가"
 
 data.yaml에 split_config(어느 분할 설정에서 만들었는지)를 남겨, 학습·평가가 같은 봉인을 찾아가게 한다.

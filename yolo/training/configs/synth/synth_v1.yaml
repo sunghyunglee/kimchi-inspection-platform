@@ -1,0 +1,9 @@
+# 합성 v1: 착각이 많은 Class 조각을 Train 사진 빈 자리에 붙인다 (재료는 Train만, 갈변 제외)
+split_config: configs/split.yaml
+images: 300            # 합성 사진 수 (Train 685장의 약 44%)
+pieces_per_image: 3    # 사진 한 장에 붙일 조각 수
+classes: [0, 1, 2, 3, 6]   # 나뭇잎·플라스틱·나뭇가지·벌레·파고추, 돌아가며 같은 수
+rotate: true           # 90도 단위 회전·좌우 뒤집기 (크기·색은 안 바꿈)
+feather_px: 6          # 조각 가장자리를 부드럽게 섞는 폭 (원본 픽셀)
+margin_px: 8           # 기존 박스·다른 조각과 띄우는 거리 (원본 픽셀)
+seed: 42
