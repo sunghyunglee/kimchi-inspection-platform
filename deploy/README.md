@@ -13,7 +13,7 @@ main 반영 → AI CI (GitHub 서버: 이미지 · 가짜 모델 추론 검사 �
 | --- | --- | --- |
 | `watch.sh` | PC (터미널 하나에 켜 둠) | main의 AI CI 결과 확인 → 아티팩트를 `~/kimchi14-releases/<TAG>/`에 받기 → `send.sh` |
 | `send.sh` | PC | `image.tar.gz` · `ai.env` · `tag.txt` · `ci/probe.py` · `update.sh`를 EC2 `~/kimchi14/<TAG>/`로 보내고 `update.sh` 실행 |
-| `update.sh` | EC2 | `docker load` → 지금 컨테이너를 `kimchi-ai-previous`로 남기고 새 `kimchi-ai` 켜기 → 검사 → 성공이면 `~/kimchi14/current`에 TAG |
+| `update.sh` | EC2 | `docker load` → 지금 컨테이너를 `kimchi-ai-previous`로 남기고 새 `kimchi-ai` 켜기 → 검사 → 성공이면 `~/kimchi14/current`에 TAG · 지금과 직전 이미지만 남기고 옛 이미지 지움 |
 
 TAG = `커밋SHA-실행번호-시도번호` (ai-ci.yml과 같음). EC2에서 도는 이미지 태그의 앞부분이 `git rev-parse HEAD`와 같으면 그 커밋이 배포된 것
 
@@ -41,7 +41,8 @@ bash deploy/watch.sh
 
 - 받아 둔 버전을 다시 보내기 · 이전 버전으로 돌아가기: `bash deploy/send.sh <TAG>` (`~/kimchi14-releases/<TAG>/`에 파일이 있을 때)
 - 가중치는 보내지 않음 (Git · 아티팩트에 없음). 가중치를 바꿀 때는 수동 배포 순서로 EC2 `~/kimchi14/models/`에 올림
-- 실패한 버전의 EC2 폴더에는 `image.tar.gz`가 남음 (다시 시도용). PC `~/kimchi14-releases/`도 버전마다 쌓이므로 가끔 지움
+- 실패한 버전의 EC2 폴더에는 `image.tar.gz`가 남음 (다시 시도용, 그 이미지는 다음 배포가 성공할 때 지워짐)
+- EC2에는 이미지가 두 개(지금 · 직전)만 남으므로 더 이전 버전으로 돌아갈 때는 PC `~/kimchi14-releases/<TAG>/`의 파일로 `send.sh`. PC 쪽은 백업이라 자동으로 지우지 않음 (버전마다 약 160MB, 필요 없으면 손으로 지움)
 
 ## 주의
 
