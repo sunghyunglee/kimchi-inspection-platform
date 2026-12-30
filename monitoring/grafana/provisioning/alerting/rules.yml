@@ -129,8 +129,8 @@ groups:
           description: >-
             AI 서버 호출이 4번 모두 실패해 끝난 검사가 이어지고 있습니다 (AI 서버 멈춤 또는 계속 오류).
             확인: Compose는 docker compose ps ai-server · docker compose logs --tail 50 ai-server (멈춰 있으면 docker compose up -d --wait ai-server),
-            Kubernetes는 EC2로 가는 터널 k -n kimchi get pod -l app=ec2-link · k -n kimchi logs deployment/ec2-link --tail 20,
-            EC2 안에서 docker ps · docker logs --tail 50 kimchi-ai (로컬 AI 서버로 되돌렸으면 k -n kimchi logs deployment/ai-server --tail 50).
+            Kubernetes는 Jetson AI 서버를 부름: Jetson 안에서 sudo docker ps · sudo docker logs --tail 50 kimchi-ai,
+            Jetson 주소가 바뀌었으면 k8s/README.md 「Jetson AI 서버」 (EC2 · 로컬 AI 서버로 되돌렸으면 k -n kimchi logs deployment/ec2-link · deployment/ai-server --tail 50).
             대시보드 7 작업 실패율 · AI 오류율과 6 AI 처리를 보세요.
           __dashboardUid__: kimchi-pipeline
           __panelId__: "7"

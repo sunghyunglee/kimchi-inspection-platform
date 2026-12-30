@@ -1,0 +1,16 @@
+# Jetson AI 서버: Worker · Prometheus가 http://jetson-ai:8001을 부르면 같은 Wi-Fi(공유기)에 있는 Jetson의 8001(AI 서버 kimchi-ai)로 감
+# 셀렉터 없는 Service = 클러스터 밖 장비를 클러스터 안 이름으로 부름. 실제 주소(EndpointSlice jetson-ai-1)는 Git에 없음:
+#   PC 설정 파일에서 jetson_endpoint.py로 만듦 (README.md 순서 5-1)
+# 사진은 Jetson 메모리에서만 쓰이고 결과 JSON만 돌아옴 (판정 · 저장은 PC). Jetson에 AI 서버를 올리는 법: edge/jetson/README.md
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jetson-ai
+  namespace: kimchi
+spec:
+  ports:
+    # 이름 http는 jetson_endpoint.py가 만드는 EndpointSlice의 포트 이름과 같아야 이어짐
+    - name: http
+      port: 8001
+      targetPort: 8001

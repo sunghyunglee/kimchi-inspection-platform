@@ -21,8 +21,8 @@ metadata:
   name: ec2-link
   namespace: kimchi
 spec:
-  # SSH 연결 하나면 충분 (EC2 AI 서버도 1개)
-  replicas: 1
+  # 지금 AI 서버는 Jetson(13-jetson.yaml)이라 꺼 둠. EC2로 되돌릴 때 1 (SSH 연결 하나면 충분, EC2 AI 서버도 1개)
+  replicas: 0
   selector:
     matchLabels:
       app: ec2-link
