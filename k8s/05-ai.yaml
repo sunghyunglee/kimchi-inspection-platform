@@ -1,6 +1,6 @@
 # AI 서버 (FastAPI · YOLO 추론, ONNX Runtime CPU): compose.yaml ai-server와 같은 이미지 · 포트
-# 지금 Worker는 EC2 AI 서버(터널 ec2-link, 12-ec2-link.yaml)를 부름. 이 로컬 AI 서버는 되돌릴 때 씀:
-#   01-config.yaml AI_SERVER_URL을 http://ai-server:8001로 (README.md "로컬 AI 서버로 되돌리기")
+# 지금 Worker는 Jetson AI 서버(Service jetson-ai, 13-jetson.yaml)를 부름. 이 로컬 AI 서버는 되돌릴 때 씀:
+#   01-config.yaml AI_SERVER_URL을 http://ai-server:8001로 (README.md "다른 AI 서버로 되돌리기")
 # 가중치 exp6_hsvs04.onnx는 이미지에 없음 → 켜기 전에 저장공간 ai-models에 넣어 둠 (README.md 순서 4)
 ---
 apiVersion: v1

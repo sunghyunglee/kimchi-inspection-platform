@@ -1,6 +1,6 @@
 # Prometheus: compose.override.yaml prometheus와 같은 이미지 · 수집 간격(5초) · 보관(2일)
 # 다른 점은 수집 주소뿐: Worker는 Pod가 늘거나 바뀔 수 있어 주소를 고정하지 않고 Pod마다 찾아 수집
-# AI 서버는 EC2에 있어 터널 ec2-link 한 곳에서 수집 (12-ec2-link.yaml)
+# AI 서버는 Jetson에 있어 Service jetson-ai 한 곳에서 수집 (13-jetson.yaml)
 # PC 브라우저: k -n kimchi port-forward service/prometheus 19090:9090 → http://127.0.0.1:19090/targets
 ---
 # Pod마다 수집하려고 만든 주소 2개 (Headless Service: clusterIP None)
@@ -56,12 +56,12 @@ data:
         static_configs:
           - targets: ["localhost:9090"]
 
-      # AI 서버: AI 처리 시간 · 응답 결과 · CPU. EC2 AI 서버를 터널 ec2-link로 가져감 (job 이름은 그대로)
-      # 로컬 AI 서버로 되돌릴 때는 static_configs 대신 아래 주석의 dns_sd_configs (Pod마다)
+      # AI 서버: AI 처리 시간 · 응답 결과 · CPU. Jetson AI 서버를 Service jetson-ai로 가져감 (job 이름은 그대로)
+      # EC2로 되돌릴 때는 ec2-link:8001, 로컬 AI 서버로 되돌릴 때는 static_configs 대신 아래 주석의 dns_sd_configs (Pod마다)
       - job_name: ai-server
         metrics_path: /metrics
         static_configs:
-          - targets: ["ec2-link:8001"]
+          - targets: ["jetson-ai:8001"]
         # dns_sd_configs:
         #   - names: ["ai-server-metrics.kimchi.svc.cluster.local"]
         #     type: A

@@ -9,8 +9,7 @@ Docker Compose로 돌리던 김치 검사 플랫폼을 Minikube 클러스터 `ki
 - 이미지 6개를 넣어 둠: `kimchi-backend:1.0` · `kimchi-ai-server:2.0` · `postgres:16` · `redis:7.4` · `prom/prometheus:v3.5.0` · `grafana/grafana:12.1.1-ubuntu`
   (`minikube -p kimchi-k8s image load --daemon <이미지>`)
 - 저장소 맨 위에 `.env`가 있음 (Compose와 같은 파일, 비밀 값을 여기서 읽음)
-- EC2에 AI 서버 컨테이너 `kimchi-ai`가 켜져 있고, PC에 EC2 접속 설정 `~/.config/kimchi14/target`(키 경로 · IP) · 키 파일 · `~/.ssh/known_hosts`(확인한 서버 지문)가 있음 (값은 Git에 없음)
-- 터널 이미지 `kimchi-ec2-link:1.0`은 순서 5-1에서 만들어 넣음
+- 같은 Wi-Fi(공유기)의 Jetson에 AI 서버 컨테이너 `kimchi-ai`가 켜져 있고 (`edge/jetson/README.md`), PC에 Jetson 설정 파일 `~/.config/kimchi16/target`(Jetson 주소 · 계정)이 있음 (값은 Git에 없음)
 - AI 가중치 `ai-server/models/exp6_hsvs04.onnx`가 PC에 있음 (Git · 이미지에는 없음, backend 폴더에서 `python manage.py export_onnx`로 만듦)
 - 명령은 저장소 맨 위 폴더에서, 클러스터와 같은 판의 kubectl을 쓰는 `k` 함수로 실행 (터미널마다 한 번)
 
@@ -23,22 +22,24 @@ k() { minikube -p kimchi-k8s kubectl -- --context=kimchi-k8s "$@"; }
 | 파일 | 만드는 것 |
 |---|---|
 | `00-namespace.yaml` | namespace `kimchi` |
-| `01-config.yaml` | ConfigMap `kimchi-config`: 비밀이 아닌 설정 (`.env.example`과 같은 값, AI 주소만 EC2 터널 `http://ec2-link:8001`) |
+| `01-config.yaml` | ConfigMap `kimchi-config`: 비밀이 아닌 설정 (`.env.example`과 같은 값, AI 주소만 Jetson `http://jetson-ai:8001`) |
 | `secrets_from_env.py` | Secret `kimchi-secret` · `grafana-secret`: `.env`의 비밀 값 (Git에 안 올림) |
 | `02-storage.yaml` | PVC 5개: `postgres-data` · `media` · `ai-models` · `prometheus-data` · `grafana-data` |
 | `03-postgres.yaml` | PostgreSQL Service · Deployment (`postgres:5432`) |
 | `04-redis.yaml` | Redis Service · Deployment (`redis:6379`) |
 | `tools/ai-models-copy.yaml` | 가중치를 PVC `ai-models`에 넣을 때만 잠깐 쓰는 Pod |
-| `05-ai.yaml` | 로컬 AI 서버 Service · Deployment (`ai-server:8001`, ONNX Runtime CPU): EC2 대신 쓸 때 (되돌리기) |
+| `05-ai.yaml` | 로컬 AI 서버 Service · Deployment (`ai-server:8001`, ONNX Runtime CPU): Jetson 대신 쓸 때 (되돌리기) |
 | `06-migrate.yaml` | Job `migrate`: DB 표 만들기 + AI 모델 fixture 2개 |
 | `07-django.yaml` | Django Service · Deployment (`django:8000`) |
 | `08-worker.yaml` | Celery Worker · Beat Deployment |
-| `09-prometheus.yaml` | Prometheus (`prometheus:9090`, 2일 보관) + 수집 설정 (AI 서버는 터널 `ec2-link:8001`, Worker는 Pod마다) + Pod마다 수집할 주소 `ai-server-metrics` · `worker-metrics` |
+| `09-prometheus.yaml` | Prometheus (`prometheus:9090`, 2일 보관) + 수집 설정 (AI 서버는 Jetson `jetson-ai:8001`, Worker는 Pod마다) + Pod마다 수집할 주소 `ai-server-metrics` · `worker-metrics` |
 | `10-grafana.yaml` | Grafana (`grafana:3000`): 데이터 소스 · 대시보드 · 알림은 `monitoring/grafana` 파일을 ConfigMap으로 읽음 |
 | `11-hpa.yaml` | 로컬 AI 서버 자동 늘리기 (1~2개, CPU 50%): 실험할 때만 apply, 끝나면 delete |
-| `12-ec2-link.yaml` | EC2 AI 서버로 가는 SSH 터널 Service · Deployment (`ec2-link:8001` → EC2 안 `127.0.0.1:8001`) |
+| `12-ec2-link.yaml` | EC2 AI 서버로 가는 SSH 터널 Service · Deployment (`ec2-link:8001` → EC2 안 `127.0.0.1:8001`): 지금은 replicas 0, EC2로 되돌릴 때 1 |
 | `ec2_link_secret.py` | Secret `ec2-link-secret`: 터널의 키 · EC2 IP · 서버 지문 (PC 설정 파일에서 읽음, Git에 안 올림) |
 | `../docker/ec2-link/Dockerfile` | 터널 이미지 `kimchi-ec2-link:1.0` (SSH 클라이언트만, 일반 사용자) |
+| `13-jetson.yaml` | Jetson AI 서버를 부르는 이름 Service `jetson-ai:8001` (셀렉터 없음, 같은 Wi-Fi의 Jetson 8001로 감) |
+| `jetson_endpoint.py` | EndpointSlice `jetson-ai-1`: Jetson 주소 (PC 설정 파일에서 읽음, Git에 안 올림) |
 
 ## 순서
 
@@ -74,13 +75,11 @@ k -n kimchi delete pod ai-models-copy --now
 k apply -f k8s/05-ai.yaml
 k -n kimchi rollout status deployment/ai-server --timeout=300s
 
-# 5-1. EC2 AI 서버로 가는 터널 (Worker보다 먼저: Worker가 부르는 AI 주소가 http://ec2-link:8001)
-#      EC2 AI 서버 kimchi-ai가 켜져 있어야 Ready
-docker build -t kimchi-ec2-link:1.0 docker/ec2-link
-minikube -p kimchi-k8s image load --daemon kimchi-ec2-link:1.0
-python3 k8s/ec2_link_secret.py | k apply -f -
-k apply -f k8s/12-ec2-link.yaml
-k -n kimchi rollout status deployment/ec2-link --timeout=120s
+# 5-1. Jetson AI 서버 주소 (Worker보다 먼저: Worker가 부르는 AI 주소가 http://jetson-ai:8001)
+#      Jetson AI 서버 kimchi-ai가 켜져 있어야 응답 (edge/jetson/README.md). EC2 터널(12-ec2-link.yaml)은 지금 쓰지 않음
+k apply -f k8s/13-jetson.yaml
+python3 k8s/jetson_endpoint.py | k apply -f -
+k -n kimchi exec deployment/ai-server -- python -c "import urllib.request; print(urllib.request.urlopen('http://jetson-ai:8001/health', timeout=5).read().decode())"
 
 # 6. DB 표 · AI 모델 (Complete가 되면 다음)
 k apply -f k8s/06-migrate.yaml
@@ -126,7 +125,7 @@ k -n kimchi rollout restart deployment/prometheus
 비밀 값은 화면에 찍지 않습니다. 확인은 키 이름만 봅니다:
 
 ```bash
-k -n kimchi get secret kimchi-secret grafana-secret ec2-link-secret -o go-template='{{range .items}}{{.metadata.name}}: {{range $k, $v := .data}}{{$k}} {{end}}{{"\n"}}{{end}}'
+k -n kimchi get secret kimchi-secret grafana-secret -o go-template='{{range .items}}{{.metadata.name}}: {{range $k, $v := .data}}{{$k}} {{end}}{{"\n"}}{{end}}'
 ```
 
 ## 화면 · 카메라
@@ -144,21 +143,32 @@ k -n kimchi get secret kimchi-secret grafana-secret ec2-link-secret -o go-templa
 - 카메라 사진은 개발용 시뮬레이터가 만듦 (DEBUG=True일 때만): `k -n kimchi exec deployment/django -- python manage.py simulate_line --minutes 3`
 - AI 시험 스위치(모니터링 실험): `k -n kimchi set env deployment/ai-server AI_TEST_DELAY_MS=2000` → AI Pod가 새로 켜짐, 끝나면 0으로 되돌림
 
-## EC2 AI 서버 (터널)
+## Jetson AI 서버
 
-- Worker는 AI 서버를 `http://ec2-link:8001`로 부름 → 터널 Pod가 SSH로 EC2 안 `127.0.0.1:8001`(AI 서버 `kimchi-ai`)에 이어 줌. 사진은 EC2 메모리에서만 쓰이고 결과 JSON만 돌아옴
-- Prometheus의 `ai-server` 수집도 같은 터널 (대시보드 · 알림 식 그대로). 터널이 끊기면 AI 패널이 비고, 검사가 이어서 실패하면 AI_Job_Failures 알림
-- 상태: `k -n kimchi get pod -l app=ec2-link` (READY 1/1 = EC2 AI 서버 /health 응답), `k -n kimchi logs deployment/ec2-link --tail 20`
-- EC2 AI 서버 새 버전은 자동 배포 (`deploy/README.md`): 컨테이너를 바꾸는 몇 초 동안 터널 Pod가 잠깐 0/1이 될 수 있고, 터널은 다시 켜지 않아도 이어짐
-- EC2를 다시 켜 IP가 바뀌면: PC의 `~/.config/kimchi14/target` IP와 `~/.ssh/known_hosts`(서버 지문을 확인한 뒤)를 고친 다음
+- Worker는 AI 서버를 `http://jetson-ai:8001`로 부름 → Service `jetson-ai`(셀렉터 없음)가 EndpointSlice의 Jetson 주소 8001로 보냄. 사진은 Jetson 메모리에서만 쓰이고 결과 JSON만 돌아옴
+- Prometheus의 `ai-server` 수집도 같은 이름 (대시보드 · 알림 식 그대로). Jetson이 꺼지거나 Wi-Fi가 끊기면 AI 패널이 비고, 검사가 이어서 실패하면 AI_Job_Failures 알림
+- Jetson의 8001은 같은 Wi-Fi 안에서 누구나 부를 수 있음 (인증 없음): 실습용 공유기 안에서만 씀
+- 상태: Worker에서 `k -n kimchi exec deployment/worker -- python -c "import urllib.request; print(urllib.request.urlopen('http://jetson-ai:8001/health', timeout=5).read().decode())"` (`{"status":"ok",...}`), Jetson 안에서 `sudo docker ps` · `sudo docker logs --tail 20 kimchi-ai`
+- Jetson AI 서버 새 버전은 손으로 배포 (`edge/jetson/README.md`): 컨테이너를 바꾸는 몇 초 동안 검사는 AI 재시도를 함 → 검사 중이 아닐 때 배포 권장
+- 공유기가 Jetson 주소를 바꾸면 (Jetson 터미널에서 `hostname -I`로 확인): PC의 `~/.config/kimchi16/target`의 `JETSON_IP`를 고친 다음 (Worker · Prometheus는 다시 켜지 않아도 됨)
+
+```bash
+python3 k8s/jetson_endpoint.py | k apply -f -
+```
+
+## 다른 AI 서버로 되돌리기
+
+- EC2 (터널): EC2를 켜고 PC의 `~/.config/kimchi14/target` IP와 `~/.ssh/known_hosts`(서버 지문을 확인한 뒤)를 고친 다음, `01-config.yaml`의 `AI_SERVER_URL`을 `http://ec2-link:8001`로, `09-prometheus.yaml`의 `ai-server` 수집을 `ec2-link:8001`로, `12-ec2-link.yaml`의 `replicas`를 1로 바꿈. 터널 이미지 `kimchi-ec2-link:1.0`이 없으면 `docker build -t kimchi-ec2-link:1.0 docker/ec2-link` → `minikube -p kimchi-k8s image load --daemon kimchi-ec2-link:1.0`
 
 ```bash
 python3 k8s/ec2_link_secret.py | k apply -f -
-k -n kimchi rollout restart deployment/ec2-link
+k apply -f k8s/12-ec2-link.yaml -f k8s/01-config.yaml -f k8s/09-prometheus.yaml
 k -n kimchi rollout status deployment/ec2-link --timeout=120s
+k -n kimchi rollout restart deployment/worker deployment/prometheus
 ```
 
-- 로컬 AI 서버로 되돌리기 (EC2를 쓰지 않을 때): `01-config.yaml`의 `AI_SERVER_URL`을 `http://ai-server:8001`로, `09-prometheus.yaml`의 `ai-server` 수집을 주석의 `dns_sd_configs`로 바꾼 뒤
+- EC2 AI 서버 새 버전은 자동 배포 (`deploy/README.md`): 컨테이너를 바꾸는 몇 초 동안 터널 Pod가 잠깐 0/1이 될 수 있고, 터널은 다시 켜지 않아도 이어짐
+- 로컬 AI 서버 (클러스터 안 `05-ai.yaml`): `01-config.yaml`의 `AI_SERVER_URL`을 `http://ai-server:8001`로, `09-prometheus.yaml`의 `ai-server` 수집을 주석의 `dns_sd_configs`로 바꾼 뒤
 
 ```bash
 k apply -f k8s/01-config.yaml -f k8s/09-prometheus.yaml

@@ -21,10 +21,10 @@ data:
   POSTGRES_ADMIN_USER: postgres
   # 작업 큐: Redis Service 이름 redis, 안쪽 포트 6379 (04-redis.yaml)
   CELERY_BROKER_URL: redis://redis:6379/0
-  # AI 서버: EC2 AI 서버로 가는 터널 Service ec2-link, 안쪽 포트 8001 (12-ec2-link.yaml). False = 실제 AI 서버가 추론
-  # 로컬 AI 서버(05-ai.yaml)로 되돌릴 때는 http://ai-server:8001 (README.md "로컬 AI 서버로 되돌리기")
+  # AI 서버: 같은 Wi-Fi의 Jetson AI 서버로 가는 Service jetson-ai, 포트 8001 (13-jetson.yaml). False = 실제 AI 서버가 추론
+  # 되돌릴 때: EC2는 http://ec2-link:8001, 로컬 AI 서버(05-ai.yaml)는 http://ai-server:8001 (README.md "다른 AI 서버로 되돌리기")
   AI_USE_MOCK: "False"
-  AI_SERVER_URL: http://ec2-link:8001
+  AI_SERVER_URL: http://jetson-ai:8001
   AI_MOCK_SCHEDULE: ""
   # 검사 간격(초)
   INSPECTION_INTERVAL_SEC: "60"
