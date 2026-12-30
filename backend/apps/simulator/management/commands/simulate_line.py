@@ -17,7 +17,8 @@ class Command(BaseCommand):
 
     help = (
         "라인 시뮬레이터 (개발용): 검사 간격(INSPECTION_INTERVAL_SEC)마다 검사 카메라 사진 저장, "
-        "10초마다 감시 카메라 값 갱신. 검사 · 경보 점검 · 감시 카메라 판단은 Celery Beat가 함. Ctrl+C로 멈춤"
+        "10초마다 감시 카메라 값 갱신. 검사 · 경보 점검 · 감시 카메라 판단은 Celery Beat가 함. Ctrl+C로 멈춤. "
+        "실제 검사 카메라를 쓸 때는 --monitor-only"
     )
 
     def add_arguments(self, parser):
@@ -50,6 +51,11 @@ class Command(BaseCommand):
         parser.add_argument(
             "--minutes", type=int, metavar="N", help="N분 뒤 멈춤. 없으면 Ctrl+C까지"
         )
+        parser.add_argument(
+            "--monitor-only",
+            action="store_true",
+            help="감시 카메라 값만 씀. 검사 카메라 사진은 실제 카메라가 카메라 API로 보냄 (--images · --gap과 같이 쓰지 않음)",
+        )
 
     def handle(self, *args, **options):
         if not settings.DEBUG:
@@ -65,6 +71,12 @@ class Command(BaseCommand):
             )
         except ValueError as error:
             raise CommandError(str(error))
+        if options["monitor_only"]:
+            if options["images"] or options["gap"]:
+                raise CommandError(
+                    "--monitor-only는 사진을 만들지 않아 --images · --gap과 같이 쓰지 않습니다."
+                )
+            plan.monitor_only = True
         if options["images"]:
             plan.images = sorted(Path(options["images"]).expanduser().glob("*.jpg"))
             if not plan.images:
@@ -76,10 +88,15 @@ class Command(BaseCommand):
         end = None
         if options["minutes"] is not None:
             end = start + timedelta(minutes=options["minutes"])
-        self.stdout.write(
-            f"라인 시뮬레이터 시작 (사진 폴더 {settings.FRAME_DIR}, "
-            f"검사 간격 {settings.INSPECTION_INTERVAL_SEC}초). Ctrl+C로 멈춤"
-        )
+        if plan.monitor_only:
+            self.stdout.write(
+                "라인 시뮬레이터 시작 (감시 카메라 값만, 검사 카메라 사진은 카메라 API로 받음). Ctrl+C로 멈춤"
+            )
+        else:
+            self.stdout.write(
+                f"라인 시뮬레이터 시작 (사진 폴더 {settings.FRAME_DIR}, "
+                f"검사 간격 {settings.INSPECTION_INTERVAL_SEC}초). Ctrl+C로 멈춤"
+            )
         # 감시 카메라 값을 먼저 씀 → 오래된 값 때문에 감시 카메라 점검 · 끊김 경보가 열리지 않음
         if not plan.is_monitor_off(start):
             for line in services.watch_monitor(plan, start.replace(microsecond=0)):

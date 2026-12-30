@@ -1,6 +1,7 @@
 """
 라인 시뮬레이터 (개발용). 모델이 없고 다른 앱을 부르기만 함 (이 앱을 부르는 앱은 없음)
 카메라 쪽만 흉내 냄: 검사 간격마다 검사 카메라 사진 1장 저장(12 문서 2장), 감시 카메라 값 갱신(5.8 2·3단계)
+실제 검사 카메라(카메라 API)를 쓸 때는 monitor_only로 감시 카메라 값만 씀
 검사 접수(PL-01 → 큐) · 경보 점검(PL-05) · 감시 카메라 판단(PL-08)은 Celery Beat가 함 (settings CELERY_BEAT_SCHEDULE)
 부하 시험(load_test 명령, 모니터링 실험)은 맨 아래: 요청 여러 건을 Beat 없이 한꺼번에 만듦
 """
@@ -15,6 +16,7 @@ from apps.devices.services import update_monitor_motion
 from apps.inspections.models import InspectionJob, JobStatus
 from apps.inspections.services import (
     SessionAlreadyRunning,
+    frame_path_at,
     get_running_session,
     make_request_key,
     round_start,
@@ -65,12 +67,14 @@ class LinePlan:
     gaps: 커넥터 빠짐. 움직임은 있고 사진만 없음 → 검사 공백 경보 (TC-08)
     monitor_offs: 감시 카메라 영상 끊김. 사진은 그대로, 감시 카메라 값을 쓰지 않음 → 끊김 경보 (TC-15)
     images: 돌려 쓸 사진. 비어 있으면 시각을 적은 회색 JPG를 만듦
+    monitor_only: 감시 카메라 값만 씀. 검사 카메라 사진은 실제 카메라가 카메라 API로 보냄
     """
 
     pauses: list = field(default_factory=list)
     gaps: list = field(default_factory=list)
     monitor_offs: list = field(default_factory=list)
     images: list = field(default_factory=list)
+    monitor_only: bool = False
 
     def is_paused(self, now):
         return any(window.contains(now) for window in self.pauses)
@@ -106,7 +110,7 @@ def tick(plan, now):
     같은 걸음 안 순서: 사진 → 감시 카메라
     """
     lines = []
-    number = photo_number(now)
+    number = None if plan.monitor_only else photo_number(now)
     if number is not None and not (plan.is_paused(now) or plan.is_gap(now)):
         lines.append(f"사진 저장 {save_frame(plan, now, number)}")
     if now.second % settings.MONITOR_CHECK_SEC == 0:
@@ -123,13 +127,13 @@ def tick(plan, now):
 
 def save_frame(plan, now, number):
     """
-    검사 카메라 사진 1장: FRAME_DIR/YYYY/MM/DD/HHMMSS.jpg (한국 시간, find_latest_frame과 같은 규칙)
+    검사 카메라 사진 1장: FRAME_DIR/YYYY/MM/DD/HHMMSS.jpg (한국 시간, 카메라 API와 같은 frame_path_at)
     images가 있으면 사진 자리 번호로 돌려 쓰고, 없으면 시각을 적은 회색 JPG
     회색 JPG는 Mock용: 실제 AI 서버는 흐림(frame_quality blur)으로 판단할 수 있음
-    .part 이름으로 다 쓴 뒤 .jpg로 바꿈 → 검사 접수가 반쯤 쓴 사진을 고르지 않음 (실제 카메라도 같은 약속)
+    .part 이름으로 다 쓴 뒤 .jpg로 바꿈 → 검사 접수가 반쯤 쓴 사진을 고르지 않음 (카메라 API도 같은 약속)
     """
     local = timezone.localtime(now)
-    path = settings.FRAME_DIR / local.strftime("%Y/%m/%d") / f"{local:%H%M%S}.jpg"
+    path = frame_path_at(now)
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f"{path.name}.part")
     if plan.images:

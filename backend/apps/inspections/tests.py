@@ -1,10 +1,11 @@
 import ast
+import hashlib
 import json
 import os
 import shutil
 import tempfile
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from config import celery_app
 from config.celery import expose_worker_metrics
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import CommandError, call_command
 from django.core.management.base import SystemCheckError
 from django.db import IntegrityError, transaction
@@ -28,6 +30,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from kombu.exceptions import OperationalError
+from PIL import Image
 from prometheus_client import REGISTRY
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
@@ -3697,3 +3700,222 @@ class PipelineMetricsTest(TestCase):
         with mock.patch.object(metrics, "start_worker_exporter") as start:
             expose_worker_metrics()
         start.assert_called_once()
+
+
+def jpeg_bytes(size=(64, 48), image_format="JPEG"):
+    """
+    시험 사진 1장 (카메라 API 테스트)
+    """
+    buffer = BytesIO()
+    Image.new("RGB", size, (120, 140, 90)).save(buffer, image_format)
+    return buffer.getvalue()
+
+
+@override_settings(CAMERA_KEY="test-camera-key")
+class CameraAPITest(APITestCase):
+    """
+    카메라 API: 카메라 키 · 촬영 요청(GET capture-request) · 사진 받기(POST frames)
+    시각은 timezone.now를 고정 (2026-12-10 10:16:05, 세션은 08:00:37 시작 → 회차는 매 분 00초)
+    """
+
+    capture_url = "/api/v1/camera/capture-request/"
+    frames_url = "/api/v1/camera/frames/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="관리자",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.USB,
+            is_active=True,
+        )
+
+    def setUp(self):
+        self.media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.media)
+        override = override_settings(
+            MEDIA_ROOT=self.media, FRAME_DIR=self.media / "frames"
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        self.day_dir = self.media / "frames" / "2026" / "12" / "10"
+        self.now = self.at(10, 16, 5)
+        self.client.credentials(HTTP_X_CAMERA_KEY="test-camera-key")
+
+    def at(self, hour, minute, second=0):
+        return timezone.make_aware(datetime(2026, 12, 10, hour, minute, second))
+
+    def start_session(self, interval_sec=60):
+        return InspectionSession.objects.create(
+            started_by=self.worker,
+            started_at=self.at(8, 0, 37),
+            interval_sec=interval_sec,
+        )
+
+    def call(self, method, url, now=None, **kwargs):
+        with mock.patch("django.utils.timezone.now", return_value=now or self.now):
+            return getattr(self.client, method)(url, **kwargs)
+
+    def post_frame(self, data=None, name="capture.jpg", now=None):
+        upload = SimpleUploadedFile(name, jpeg_bytes() if data is None else data)
+        return self.call("post", self.frames_url, now=now, data={"file": upload})
+
+    # ---------- 카메라 키 ----------
+
+    def test_key_required(self):
+        self.start_session()
+        for key in (None, "wrong-key"):
+            if key is None:
+                self.client.credentials()
+            else:
+                self.client.credentials(HTTP_X_CAMERA_KEY=key)
+            with self.subTest(key=key):
+                self.assertEqual(self.call("get", self.capture_url).status_code, 403)
+                self.assertEqual(self.post_frame().status_code, 403)
+        self.assertFalse(self.day_dir.exists())
+
+    def test_login_token_is_not_a_camera_key(self):
+        # 사람 로그인(JWT)은 카메라 API에 쓰이지 않음: 관리자라도 키가 없으면 403
+        self.client.credentials()
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.call("get", self.capture_url).status_code, 403)
+
+    @override_settings(CAMERA_KEY="")
+    def test_empty_setting_refuses_all(self):
+        # .env에 키가 없으면 빈 머리글도 통과하지 않음
+        self.client.credentials(HTTP_X_CAMERA_KEY="")
+        self.assertEqual(self.call("get", self.capture_url).status_code, 403)
+
+    # ---------- 촬영 요청 ----------
+
+    def test_no_capture_without_session_or_camera(self):
+        self.assertEqual(self.call("get", self.capture_url).status_code, 204)
+        self.start_session()
+        Device.objects.filter(pk=self.camera.pk).update(is_active=False)
+        self.assertEqual(self.call("get", self.capture_url).status_code, 204)
+
+    def test_first_round_right_after_start(self):
+        self.start_session()
+        response = self.call("get", self.capture_url, now=self.at(8, 0, 40))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data,
+            {"round_at": "2026-12-10T08:00:00+09:00", "interval_sec": 60},
+        )
+
+    def test_one_photo_per_round(self):
+        # 사진을 받으면 그 회차는 204, Beat가 요청을 만든 뒤에도 204, 다음 회차에 다시 200
+        self.start_session()
+        self.assertEqual(self.post_frame(now=self.at(8, 0, 41)).status_code, 201)
+        self.assertEqual(
+            self.call("get", self.capture_url, now=self.at(8, 0, 42)).status_code, 204
+        )
+        services.create_inspection_job(now=self.at(8, 0, 45))
+        (self.day_dir / "080041.jpg").unlink()
+        self.assertEqual(
+            self.call("get", self.capture_url, now=self.at(8, 0, 50)).status_code, 204
+        )
+        response = self.call("get", self.capture_url, now=self.at(8, 1, 1))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["round_at"], "2026-12-10T08:01:00+09:00")
+
+    def test_old_photo_does_not_block_next_round(self):
+        # 앞 회차 사진이 아직 요청이 안 됐어도(Beat가 멈춤) 이번 회차는 새로 찍음
+        self.start_session()
+        self.post_frame(now=self.at(8, 0, 41))
+        response = self.call("get", self.capture_url, now=self.at(8, 1, 2))
+        self.assertEqual(response.data["round_at"], "2026-12-10T08:01:00+09:00")
+
+    def test_round_follows_session_interval(self):
+        self.start_session(interval_sec=30)
+        response = self.call("get", self.capture_url, now=self.at(8, 5, 45))
+        self.assertEqual(
+            response.data,
+            {"round_at": "2026-12-10T08:05:30+09:00", "interval_sec": 30},
+        )
+
+    # ---------- 사진 받기 ----------
+
+    def test_frame_saved_and_picked_by_beat(self):
+        self.start_session()
+        data = jpeg_bytes()
+        with self.assertLogs("apps.inspections.services", "INFO") as logs:
+            response = self.post_frame(data, name="../../other.jpg")
+        self.assertEqual(response.status_code, 201)
+        # 보낸 파일 이름은 쓰지 않고 Django가 받은 시각(한국 시간)으로 저장, .part는 남지 않음
+        self.assertEqual(
+            response.data,
+            {
+                "frame_ref": "frames/2026/12/10/101605.jpg",
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            },
+        )
+        self.assertEqual([p.name for p in self.day_dir.iterdir()], ["101605.jpg"])
+        self.assertEqual((self.day_dir / "101605.jpg").read_bytes(), data)
+        self.assertEqual([r.event for r in logs.records], ["frame.saved"])
+        self.assertEqual(
+            logs.records[0].fields["frame_ref"], response.data["frame_ref"]
+        )
+        # 그 뒤는 지금 흐름: Beat 검사 접수가 이 사진으로 요청을 만듦
+        job = services.create_inspection_job(now=self.at(10, 16, 10)).job
+        self.assertEqual(job.frame_ref, response.data["frame_ref"])
+        self.assertEqual(job.captured_at, self.now)
+
+    def test_rejected_without_running_session(self):
+        with self.assertLogs("apps.inspections.services", "WARNING") as logs:
+            response = self.post_frame()
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["detail"], "가동 중인 검사가 없습니다.")
+        self.assertFalse(self.day_dir.exists())
+        self.assertEqual(
+            [(r.event, r.fields["status"]) for r in logs.records],
+            [("frame.rejected", 409)],
+        )
+
+    @override_settings(CAMERA_MAX_BYTES=100)
+    def test_rejected_when_too_large(self):
+        self.start_session()
+        with self.assertLogs("apps.inspections.services", "WARNING") as logs:
+            response = self.post_frame()
+        self.assertEqual(response.status_code, 413)
+        self.assertFalse(self.day_dir.exists())
+        self.assertEqual(logs.records[0].fields["status"], 413)
+
+    def test_rejected_when_not_jpeg(self):
+        self.start_session()
+        for data in (jpeg_bytes(image_format="PNG"), b"not an image"):
+            with self.subTest(data=data[:8]), self.assertLogs(
+                "apps.inspections.services", "WARNING"
+            ) as logs:
+                response = self.post_frame(data)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["detail"], "JPEG 사진이 아닙니다.")
+            self.assertEqual(logs.records[0].fields["status"], 400)
+        self.assertFalse(self.day_dir.exists())
+
+    def test_file_field_required(self):
+        self.start_session()
+        response = self.call("post", self.frames_url, data={})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        response = self.call("post", self.frames_url, data={"file": "x"}, format="json")
+        self.assertEqual(response.status_code, 415)
+
+    def test_frame_path_is_korea_time(self):
+        utc = datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC)
+        self.assertEqual(
+            services.frame_path_at(utc).relative_to(self.media).as_posix(),
+            "frames/2026/12/10/003000.jpg",
+        )

@@ -136,6 +136,12 @@ MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 # 검사 카메라 사진 폴더 (frames/YYYY/MM/DD/HHMMSS.jpg), frame_ref는 MEDIA_ROOT 기준 경로
 FRAME_DIR = MEDIA_ROOT / "frames"
+# 검사 카메라 프로그램(Windows)이 사진을 보내는 카메라 API (/api/v1/camera/)
+# 사람 로그인(JWT) 대신 머리글 X-Camera-Key를 이 값과 비교. 비어 있으면 카메라 API를 모두 거절(403)
+# 값은 .env · Kubernetes Secret에만 둠 (저장소 · 로그에 넣지 않음)
+CAMERA_KEY = env("CAMERA_KEY", default="")
+# 사진 1장 최대 크기(바이트). 넘으면 413. 카메라 프로그램이 이 안으로 줄여 보냄
+CAMERA_MAX_BYTES = 2_000_000
 
 # AI 서버 호출 (PL-02). AI_USE_MOCK이 True면 FastAPI를 부르지 않고 고정 응답을 씀
 AI_USE_MOCK = env.bool("AI_USE_MOCK", default=True)

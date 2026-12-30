@@ -1,5 +1,5 @@
 """
-검사 API의 입력 · 응답 모양: 세션, 검사 이력(목록 · 상세), 재검수, 판정 정정, 실시간 현황
+검사 API의 입력 · 응답 모양: 세션, 카메라 사진 받기, 검사 이력(목록 · 상세), 재검수, 판정 정정, 실시간 현황
 """
 
 from apps.ai_gateway.serializers import InferenceAttemptSerializer
@@ -56,6 +56,37 @@ class SessionStopSerializer(serializers.Serializer):
     """
 
     end_note = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+# ---------- 카메라 사진 받기 (검사 카메라 프로그램) ----------
+
+
+class CaptureRequestSerializer(serializers.Serializer):
+    """
+    촬영 요청 응답: 찍을 회차 시각(한국 시간 표기) · 검사 간격(초)
+    """
+
+    round_at = serializers.DateTimeField()
+    interval_sec = serializers.IntegerField()
+
+
+class CameraFrameUploadSerializer(serializers.Serializer):
+    """
+    사진 보내기 입력: multipart 칸 file에 JPEG 1장 (Worker가 AI 서버에 보낼 때와 같은 칸 이름)
+    크기 · JPEG · 가동 중 검사 확인은 services.save_camera_frame
+    """
+
+    file = serializers.FileField()
+
+
+class CameraFrameSerializer(serializers.Serializer):
+    """
+    받은 사진 응답: 저장 경로(MEDIA_ROOT 기준) · 크기(바이트) · sha256
+    """
+
+    frame_ref = serializers.CharField()
+    bytes = serializers.IntegerField()
+    sha256 = serializers.CharField()
 
 
 # ---------- 검사 이력 (목록 · 상세) ----------

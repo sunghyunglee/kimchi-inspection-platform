@@ -17,7 +17,12 @@ NAMESPACE = "kimchi"
 
 # Secret 이름 → .env에서 가져올 키 (compose.yaml · compose.override.yaml이 넘기던 비밀 값)
 SECRETS = {
-    "kimchi-secret": ["SECRET_KEY", "DB_PASSWORD", "POSTGRES_ADMIN_PASSWORD"],
+    "kimchi-secret": [
+        "SECRET_KEY",
+        "DB_PASSWORD",
+        "POSTGRES_ADMIN_PASSWORD",
+        "CAMERA_KEY",
+    ],
     "grafana-secret": ["GRAFANA_ADMIN_PASSWORD", "DISCORD_WEBHOOK_URL"],
 }
 

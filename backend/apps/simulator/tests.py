@@ -172,6 +172,15 @@ class LineSimulatorTest(TestCase):
         self.monitor.refresh_from_db()
         self.assertEqual(self.monitor.last_seen_at, at(8, 1))
 
+    def test_monitor_only_writes_no_frame(self):
+        # 실제 검사 카메라(카메라 API)를 쓸 때: 감시 카메라 값만, 사진은 만들지 않음
+        self.start_session()
+        plan = services.LinePlan(monitor_only=True)
+        self.run_line(plan, at(8, 0), at(8, 1), beat=False)
+        self.assertFalse(self.day_dir.exists())
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.last_seen_at, at(8, 1))
+
     def test_gap_alert_opens_and_resolves(self):
         # TC-08: 움직임은 있는데 08:02~08:07 사진 없음 → 공백 경보 → 08:08 사진으로 자동 해소
         self.start_session()
@@ -253,6 +262,21 @@ class LineSimulatorTest(TestCase):
         for option in ("--pause", "--gap", "--monitor-off"):
             with self.subTest(option=option), self.assertRaises(CommandError):
                 call_command("simulate_line", option, "1200", stdout=StringIO())
+
+    @override_settings(DEBUG=True)
+    def test_command_monitor_only(self):
+        out = StringIO()
+        call_command("simulate_line", "--monitor-only", "--minutes", "0", stdout=out)
+        self.assertIn("감시 카메라 값만", out.getvalue())
+        for option in ("--images", "--gap"):
+            with self.subTest(option=option), self.assertRaises(CommandError):
+                call_command(
+                    "simulate_line",
+                    "--monitor-only",
+                    option,
+                    "12:00-13:00" if option == "--gap" else str(self.media),
+                    stdout=StringIO(),
+                )
 
     @override_settings(DEBUG=True)
     def test_command_writes_monitor_first_and_stops(self):
