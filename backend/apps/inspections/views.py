@@ -1,17 +1,22 @@
 """
-검사 화면 4개(SCR-02 ~ SCR-05)와 검사 API (세션, 검사 이력 · 정정, 재검수, 정정 이력, 실시간 현황)
+검사 화면 4개(SCR-02 ~ SCR-05)와 검사 API (세션, 카메라 사진 받기, 검사 이력 · 정정, 재검수, 정정 이력, 실시간 현황)
 """
 
 from apps.accounts.permissions import IsAdminRole
+from apps.devices.permissions import HasCameraKey
 from django.views.generic import TemplateView
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import services
 from .serializers import (
+    CameraFrameSerializer,
+    CameraFrameUploadSerializer,
+    CaptureRequestSerializer,
     CorrectionCreateSerializer,
     CorrectionListQuerySerializer,
     CorrectionListSerializer,
@@ -100,6 +105,35 @@ class SessionViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         session = services.stop_session(request.user, **serializer.validated_data)
         return Response(InspectionSessionSerializer(session).data)
+
+
+class CameraViewSet(viewsets.GenericViewSet):
+    """
+    카메라 API (검사 카메라 프로그램, Windows): 사람 로그인(JWT) 대신 카메라 키(X-Camera-Key)
+    - GET  /api/v1/camera/capture-request/ : 지금 찍을 회차가 있으면 200 (회차 시각 · 검사 간격), 없으면 204
+    - POST /api/v1/camera/frames/          : JPEG 1장(multipart file)을 frames/에 저장 → 201 (저장 경로 · 크기 · sha256)
+    그 뒤는 지금 흐름 그대로: Beat 검사 접수가 이 사진으로 요청을 만들고 Worker가 AI 서버(Jetson)로 보냄
+    """
+
+    authentication_classes = []
+    permission_classes = [HasCameraKey]
+    parser_classes = [MultiPartParser]
+
+    @action(detail=False, methods=["get"], url_path="capture-request")
+    def capture_request(self, request):
+        capture = services.capture_request()
+        if capture is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(CaptureRequestSerializer(capture).data)
+
+    @action(detail=False, methods=["post"])
+    def frames(self, request):
+        serializer = CameraFrameUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        frame = services.save_camera_frame(serializer.validated_data["file"])
+        return Response(
+            CameraFrameSerializer(frame).data, status=status.HTTP_201_CREATED
+        )
 
 
 class HistoryPagination(PageNumberPagination):

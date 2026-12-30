@@ -1,9 +1,10 @@
 """
 검사 업무 로직 (View · 관리 명령 · 라인 시뮬레이터가 여기 함수를 부름)
-검사 시작 · 종료, 요청 생성(PL-01), AI 호출 · 원천 저장(PL-02), 정제 · 판정(PL-03),
+검사 시작 · 종료, 카메라 사진 받기, 요청 생성(PL-01), AI 호출 · 원천 저장(PL-02), 정제 · 판정(PL-03),
 검사 이력 조회, 재검수, 판정 정정, 실시간 현황 · 오늘 KPI
 """
 
+import hashlib
 import logging
 import math
 import time
@@ -38,6 +39,7 @@ from django.db.models import (
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast, Coalesce, ExtractHour
 from django.utils import timezone
+from PIL import Image
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
@@ -86,6 +88,18 @@ class CorrectionRejected(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_detail = "정정할 수 없는 검사입니다."
     default_code = "correction_rejected"
+
+
+class FrameTooLarge(APIException):
+    status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    default_detail = "사진이 너무 큽니다."
+    default_code = "frame_too_large"
+
+
+class NotJpegFrame(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "JPEG 사진이 아닙니다."
+    default_code = "not_jpeg"
 
 
 # ---------- 검사 시작 · 종료 (U-01 · U-02) ----------
@@ -145,6 +159,138 @@ def stop_session(user, end_note=""):
         )
         transaction.on_commit(lambda: broadcast_session_changed(session))
     return session
+
+
+# ---------- 카메라 사진 받기 (검사 카메라 프로그램 → 카메라 API) ----------
+
+
+@dataclass
+class CaptureRequest:
+    """
+    촬영 요청: 찍을 회차 시각 · 검사 간격(초)
+    """
+
+    round_at: datetime
+    interval_sec: int
+
+
+@dataclass
+class CameraFrame:
+    """
+    받은 사진: 저장 경로(MEDIA_ROOT 기준, 요청 행 frame_ref와 같은 모양) · 크기 · sha256
+    카메라 프로그램은 자기가 보낸 파일의 sha256과 비교해 전송이 깨지지 않았는지 봄
+    """
+
+    frame_ref: str
+    bytes: int
+    sha256: str
+
+
+def frame_path_at(at):
+    """
+    검사 카메라 사진 자리: FRAME_DIR/YYYY/MM/DD/HHMMSS.jpg (한국 시간)
+    find_latest_frame이 이 이름의 시각을 촬영 시각으로 읽음. 카메라 API와 라인 시뮬레이터가 같이 씀
+    """
+    local = timezone.localtime(at)
+    return settings.FRAME_DIR / local.strftime("%Y/%m/%d") / f"{local:%H%M%S}.jpg"
+
+
+def capture_request(now=None):
+    """
+    카메라 프로그램이 1초마다 묻는 "지금 찍을까" (GET /api/v1/camera/capture-request/)
+    가동 중 세션 + 사용 중 검사 카메라가 있고, 이번 회차에 요청도 사진도 아직 없으면 그 회차를 돌려줌 (아니면 None)
+    [검사 시작] 직후 첫 회차를 바로 찍고, 그 뒤에는 회차(검사 간격)마다 1장
+    받은 사진으로 요청을 만드는 것은 지금처럼 검사 접수(create_inspection_job, Beat)
+    """
+    now = now or timezone.now()
+    session = get_running_session()
+    if session is None:
+        return None
+    if not Device.objects.filter(
+        device_role=DeviceRole.INSPECTION, is_active=True
+    ).exists():
+        return None
+    round_at = round_start(session, now)
+    if next_round_start(session) > round_at:
+        # 이번 회차 요청이 이미 있음
+        return None
+    if find_latest_frame(since=round_at, now=now):
+        # 이번 회차 사진을 이미 받음 (검사 접수가 곧 요청을 만듦)
+        return None
+    return CaptureRequest(round_at=round_at, interval_sec=session.interval_sec)
+
+
+def save_camera_frame(upload, now=None):
+    """
+    카메라 사진 1장 저장 (POST /api/v1/camera/frames/)
+    가동 중인 검사가 있을 때만, CAMERA_MAX_BYTES 이하 JPEG만 받음 (아니면 409 · 413 · 400, 거절 로그 1줄)
+    이름은 Django가 받은 시각(한국 시간)으로 정함. 보낸 파일 이름 · 카메라 PC 시계는 쓰지 않음
+    .part로 다 쓴 뒤 .jpg로 바꿈 → 검사 접수가 반쯤 쓴 사진을 고르지 않음 (시뮬레이터와 같은 약속)
+    """
+    now = now or timezone.now()
+    try:
+        if get_running_session() is None:
+            raise NoRunningSession()
+        if upload.size > settings.CAMERA_MAX_BYTES:
+            raise FrameTooLarge(
+                f"사진이 너무 큽니다 ({upload.size:,}바이트, "
+                f"{settings.CAMERA_MAX_BYTES:,}바이트 이하만 받음)."
+            )
+        check_jpeg(upload)
+    except APIException as error:
+        log_event(
+            logger,
+            "frame.rejected",
+            logging.WARNING,
+            status=error.status_code,
+            bytes=upload.size,
+            error=str(error.detail),
+        )
+        raise
+
+    path = frame_path_at(now)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 같은 초에 두 장이 와도 쓰는 중인 파일이 겹치지 않게 .part 이름은 따로 (나중 것이 남음)
+    part = path.with_name(f"{path.stem}.{uuid.uuid4().hex[:8]}.part")
+    digest = hashlib.sha256()
+    try:
+        with part.open("wb") as out:
+            for chunk in upload.chunks():
+                digest.update(chunk)
+                out.write(chunk)
+        part.replace(path)
+    finally:
+        # 쓰다가 실패하면 반쯤 쓴 파일을 남기지 않음 (다 썼으면 이미 .jpg로 바뀌어 없음)
+        part.unlink(missing_ok=True)
+    frame = CameraFrame(
+        frame_ref=path.relative_to(settings.MEDIA_ROOT).as_posix(),
+        bytes=upload.size,
+        sha256=digest.hexdigest(),
+    )
+    log_event(
+        logger,
+        "frame.saved",
+        frame_ref=frame.frame_ref,
+        bytes=frame.bytes,
+        sha256=frame.sha256,
+    )
+    return frame
+
+
+def check_jpeg(upload):
+    """
+    내용이 JPEG인지 Pillow로 확인 (파일 이름 · Content-Type은 믿지 않음). 머리만 읽고 사진을 풀지는 않음
+    전송이 중간에 깨졌는지는 카메라 프로그램이 응답의 sha256으로 확인
+    """
+    try:
+        with Image.open(upload) as image:
+            image_format = image.format
+    except (OSError, Image.DecompressionBombError):
+        raise NotJpegFrame() from None
+    finally:
+        upload.seek(0)
+    if image_format != "JPEG":
+        raise NotJpegFrame()
 
 
 # ---------- PL-01 요청 생성 ----------
