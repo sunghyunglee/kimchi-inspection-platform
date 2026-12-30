@@ -1,4 +1,10 @@
 # 평가 기준 (모든 실험 같은 값으로 비교한다. 바꾸면 이전 실험도 다시 평가)
-conf: 0.25            # 운영 conf 시작값. 최종 운영값은 나중에 Val PR 곡선으로 정한다
+conf: 0.25            # 예측 conf (고정). 플랫폼 ai-server 예측 conf와 같은 값
 match_iou: 0.5        # 같은 Class + IoU 0.5 이상이면 맞춤
 size_bins_px: [16, 32]  # 실패 분석 크기 구간 (학습 입력 기준 px): small < 16 ≤ medium < 32 ≤ large
+judge:                # 플랫폼 사진 판정 R1.0 (설계 03 문서 4장, 고정). 사진 단위 표 보고용, 채점에는 안 씀
+  low: 0.3            # 미만은 버림
+  high: 0.5           # 이상이 하나라도 있으면 NG, low~high만 있으면 UNKNOWN, 없으면 OK
+subgroups:            # 나눠 보기 (보고용). 라벨·모델은 그대로 Class 6 하나, 집계만 촬영 시각으로 나눔
+  - {name: 파, class_id: 6, from: "250410_144000", to: "250410_151159"}
+  - {name: 고추, class_id: 6, from: "250410_151200", to: "250410_153000"}

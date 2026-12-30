@@ -1,0 +1,9 @@
+# 합성 갈변: synth_v1과 같은 설정에서 붙이는 Class만 갈변(5)으로 바꿈 (재료는 Train만)
+split_config: configs/split.yaml
+images: 300            # 합성 사진 수 (Train 685장의 약 44%)
+pieces_per_image: 3    # 사진 한 장에 붙일 조각 수
+classes: [5]              # 갈변만
+rotate: true           # 90도 단위 회전·좌우 뒤집기 (크기·색은 안 바꿈)
+feather_px: 6          # 조각 가장자리를 부드럽게 섞는 폭 (원본 픽셀)
+margin_px: 8           # 기존 박스·다른 조각과 띄우는 거리 (원본 픽셀)
+seed: 42

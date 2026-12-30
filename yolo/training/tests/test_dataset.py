@@ -66,9 +66,9 @@ def test_open_without_purpose_is_rejected():
 
 
 def test_split_config_path_follows_data_yaml(tmp_path):
-    new = write_data_yaml(tmp_path, ["train"], {0: "나뭇잎·종이"}, "configs/split_other.yaml")
-    assert yaml.safe_load(new.read_text(encoding="utf-8"))["split_config"] == "configs/split_other.yaml"
-    assert split_config_path(new) == project_path("configs/split_other.yaml")
+    new = write_data_yaml(tmp_path, ["train"], {0: "나뭇잎·종이"}, "configs/split_v0.yaml")
+    assert yaml.safe_load(new.read_text(encoding="utf-8"))["split_config"] == "configs/split_v0.yaml"
+    assert split_config_path(new) == project_path("configs/split_v0.yaml")
 
     (tmp_path / "old").mkdir()
     old = write_data_yaml(tmp_path / "old", ["train"], {0: "나뭇잎·종이"})  # 예전 data.yaml (split_config 없음)
