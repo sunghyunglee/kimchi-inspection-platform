@@ -68,6 +68,20 @@ then
     # 성공한 버전 적기 · 다 쓴 압축 파일 지우기
     echo "$TAG" > "$HOME/kimchi14/current"
     rm -f image.tar.gz
+
+    # 옛 이미지 정리: 지금 버전과 되돌릴 직전 버전(kimchi-ai-previous)의 이미지만 남김
+    # 배포마다 약 0.5GB씩 쌓여 디스크 여유가 1GB 아래로 내려가지 않게. 지우지 못한 것은 그대로 두고 배포는 성공
+    KEEP_PREVIOUS=$(sudo -n docker inspect -f '{{.Config.Image}}' "$PREVIOUS" 2> /dev/null || true)
+    for OLD_IMAGE in $(sudo -n docker images "$IMAGE" --filter dangling=false --format '{{.Repository}}:{{.Tag}}'); do
+        if [ "$OLD_IMAGE" != "$IMAGE:$TAG" ] && [ "$OLD_IMAGE" != "$KEEP_PREVIOUS" ]; then
+            if sudo -n docker image rm "$OLD_IMAGE" > /dev/null; then
+                echo "옛 이미지 지움: $OLD_IMAGE"
+            else
+                echo "옛 이미지를 지우지 못함 (그대로 둠): $OLD_IMAGE"
+            fi
+        fi
+    done
+
     sudo -n docker ps -a --filter "name=^/kimchi-ai" --format '{{.Names}} | {{.Image}} | {{.Status}}'
     df -h / | tail -1
     echo "배포 성공: $TAG"
