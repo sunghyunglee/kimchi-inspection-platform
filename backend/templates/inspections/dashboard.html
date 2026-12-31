@@ -20,9 +20,9 @@
     <span id="modelBadge" class="badge" hidden></span>
     <span id="clockText" class="muted"></span>
     <span id="lastLoaded" class="muted refresh-state">불러오는 중…</span>
+    <p id="pageMessage" class="form-message" role="status"></p>
     <button type="button" id="refreshButton" class="btn-ghost btn-small" disabled>불러오는 중…</button>
 </section>
-<p id="pageMessage" class="form-message" role="status"></p>
 
 <div class="dashboard-layout">
     <!-- SCR-05-E02 카메라 상태 (사용 중 카메라, 세션 줄) -->
@@ -34,7 +34,7 @@
         <div id="cameraCards" class="camera-cards">
             <p class="muted">불러오는 중…</p>
         </div>
-        <p id="sessionLine" class="muted session-line"></p>
+        <p id="sessionLine" class="muted session-line clip"></p>
     </section>
 
     <!-- SCR-05-E03 오늘 KPI · 두 기준 (AI 판정과 최종 판정) -->
@@ -64,13 +64,16 @@
             <h3>열린 경보 · 수동 해소</h3>
             <span id="openAlertSummary" class="muted panel-hint">불러오는 중…</span>
         </div>
-        <a id="unknownLine" class="unknown-line" href="/inspection/reviews/" hidden></a>
-        <div id="alertCards" class="alert-cards"></div>
-        <p id="alertEmpty" class="muted alert-empty" hidden>수동 해소할 경보 없음</p>
+        <a id="unknownLine" class="unknown-line clip is-off" href="/inspection/reviews/"></a>
+        <div class="slot-stack">
+            <div id="alertCards" class="alert-cards"></div>
+            <p id="alertEmpty" class="muted alert-empty" hidden>수동 해소할 경보 없음</p>
+        </div>
+        <nav id="openAlertPager" class="pager is-idle" aria-label="열린 경보 쪽"></nav>
 
         <h4>오늘 해소된 경보</h4>
-        <div class="table-wrap scroll-box">
-            <table id="resolvedTable" class="data-table">
+        <div class="table-wrap">
+            <table id="resolvedTable" class="data-table fixed-table">
                 <thead>
                     <tr>
                         <th>발생</th>
@@ -84,6 +87,7 @@
                 </tbody>
             </table>
         </div>
+        <nav id="resolvedPager" class="pager is-idle" aria-label="오늘 해소된 경보 쪽"></nav>
         <p class="muted table-note">판정불가(UNKNOWN) 경보는 수동 해소 없이 재검수로만 닫힙니다. 검사 공백 · 감시 카메라 점검 · 끊김 경보는 관리자만 수동 해소하고 사유가 필수입니다.</p>
     </section>
 
@@ -93,8 +97,8 @@
             <h3>재검수 · 정정 확인</h3>
             <span class="muted panel-hint">행을 누르면 검사 이력 상세 (정정)</span>
         </div>
-        <div class="table-wrap scroll-box">
-            <table id="reviewTable" class="data-table history-table">
+        <div class="table-wrap">
+            <table id="reviewTable" class="data-table history-table fixed-table">
                 <thead>
                     <tr>
                         <th>결과</th>
@@ -108,10 +112,12 @@
                 </tbody>
             </table>
         </div>
+        <nav id="reviewPager" class="pager is-idle" aria-label="재검수 쪽"></nav>
         <h4>정정 이력</h4>
-        <ul id="correctionList" class="correction-list scroll-box">
+        <ul id="correctionList" class="correction-list day-corrections">
             <li class="muted">불러오는 중…</li>
         </ul>
+        <nav id="correctionPager" class="pager is-idle" aria-label="정정 이력 쪽"></nav>
     </section>
 
     <!-- SCR-05-E07 실패 현황 (오늘 회차, 판정이 아니라 작업 실패. 줄을 누르면 시도별 기록) -->
@@ -122,8 +128,8 @@
         </div>
         <div class="failure-body">
             <div class="failure-list">
-                <div class="table-wrap scroll-box">
-                    <table id="failureTable" class="data-table history-table">
+                <div class="table-wrap">
+                    <table id="failureTable" class="data-table history-table fixed-table">
                         <thead>
                             <tr>
                                 <th>요청 (회차)</th>
@@ -136,12 +142,13 @@
                         </tbody>
                     </table>
                 </div>
-                <a id="failureMore" class="more-link" href="/inspection/history/" hidden>오늘 실패 전체 보기 →</a>
+                <nav id="failurePager" class="pager is-idle" aria-label="실패 요청 쪽"></nav>
+                <a id="failureMore" class="more-link is-off" href="/inspection/history/">오늘 실패 전체 보기 →</a>
             </div>
             <div id="attemptBox" class="attempt-box">
                 <p id="attemptEmpty" class="muted">왼쪽에서 실패 요청을 고르세요</p>
-                <div id="attemptTableWrap" class="table-wrap" hidden>
-                    <table id="attemptTable" class="data-table">
+                <div id="attemptTableWrap" class="table-wrap is-off">
+                    <table id="attemptTable" class="data-table fixed-table">
                         <thead>
                             <tr>
                                 <th>시도</th>
@@ -154,8 +161,8 @@
                         <tbody id="attemptTableBody"></tbody>
                     </table>
                 </div>
-                <p id="attemptError" class="muted attempt-error" hidden></p>
-                <a id="attemptLink" class="more-link" href="/inspection/history/" hidden>이력에서 보기 →</a>
+                <p id="attemptError" class="muted attempt-error clip is-off"></p>
+                <a id="attemptLink" class="more-link is-off" href="/inspection/history/">이력에서 보기 →</a>
             </div>
         </div>
     </section>
@@ -168,7 +175,7 @@
         </div>
         <div class="stats-body">
             <div class="table-wrap">
-                <table id="dailyTable" class="data-table daily-table">
+                <table id="dailyTable" class="data-table daily-table fixed-table">
                     <thead>
                         <tr>
                             <th>날짜</th>
@@ -209,12 +216,13 @@
         <ul id="endReports" class="correction-list end-reports">
             <li class="muted">불러오는 중…</li>
         </ul>
-        <p id="lastClose" class="muted table-note"></p>
+        <nav id="endReportPager" class="pager is-idle" aria-label="종료 보고 쪽"></nav>
+        <p id="lastClose" class="muted table-note clip"></p>
         <div class="close-actions">
             <button type="button" id="closeButton" class="btn-primary" disabled>마감</button>
             <p id="closeHint" class="muted">조건이 모두 맞아야 켜집니다</p>
         </div>
-        <div id="closeConfirm" class="close-confirm" hidden>
+        <div id="closeConfirm" class="close-confirm is-off">
             <p id="closeConfirmText"></p>
             <div class="close-actions">
                 <button type="button" id="closeYes" class="btn-primary">마감 실행</button>

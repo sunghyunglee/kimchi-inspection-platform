@@ -478,17 +478,23 @@ class PageShellTest(TestCase):
             "unknownLine",
             "alertCards",
             "alertEmpty",
+            "openAlertPager",
             "resolvedTableBody",
+            "resolvedPager",
             "reviewTableBody",
+            "reviewPager",
             "correctionList",
+            "correctionPager",
             "failureSummary",
             "failureTableBody",
+            "failurePager",
             "failureMore",
             "attemptTableBody",
             "attemptEmpty",
             "closeChecks",
             "closeButton",
             "endReports",
+            "endReportPager",
             "lastClose",
             "closeConfirm",
             "closeYes",
@@ -510,13 +516,13 @@ class PageShellTest(TestCase):
         self.assertContains(
             response, '<a class="tab" href="/inspection/">작업자 화면 ↗</a>'
         )
-        # [마감]은 꺼진 채 시작 (마감 조건 3개가 모두 맞으면 dashboard.js가 켬), 한 번 더 확인하는 칸은 숨김
+        # [마감]은 꺼진 채 시작 (마감 조건 3개가 모두 맞으면 dashboard.js가 켬), 한 번 더 확인하는 칸은 자리만 두고 안 보임 (is-off)
         self.assertContains(
             response,
             '<button type="button" id="closeButton" class="btn-primary" disabled>',
         )
         self.assertContains(
-            response, '<div id="closeConfirm" class="close-confirm" hidden>'
+            response, '<div id="closeConfirm" class="close-confirm is-off">'
         )
         self.assertNotContains(response, "집계 단계에서 연결")
         content = response.content.decode()
