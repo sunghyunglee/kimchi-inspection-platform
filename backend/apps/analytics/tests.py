@@ -1,6 +1,9 @@
+import shutil
+import tempfile
 import time
 import uuid
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from unittest import mock, skipUnless
 
 from apps.accounts.models import User, UserRole
@@ -597,3 +600,283 @@ class StatisticsPermissionTest(StatisticsTestData):
             status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(MartSnapshot.objects.count(), 0)
+
+
+@override_settings(SIGNAL_KEY="test-signal-key", CAMERA_KEY="test-camera-key")
+class SignalStatusAPITest(APITestCase):
+    """
+    신호등 확인 값 (라즈베리파이): 신호등 키 · 읽기만 · 지금 값 모으기
+    시각은 timezone.now를 고정 (2026-12-10 10:16:05)
+    """
+
+    url = "/api/v1/signal/status/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.worker = User.objects.create_user(
+            "worker1", password="kimchi-line-01", full_name="김작업"
+        )
+        cls.admin = User.objects.create_user(
+            "admin1",
+            password="kimchi-line-01",
+            full_name="관리자",
+            role=UserRole.ADMIN,
+            is_staff=True,
+        )
+        cls.camera = Device.objects.create(
+            device_code="CAM-01",
+            device_name="검사 카메라",
+            device_role=DeviceRole.INSPECTION,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.monitor = Device.objects.create(
+            device_code="MON-01",
+            device_name="감시 카메라",
+            device_role=DeviceRole.MONITOR,
+            device_type=DeviceType.MOCK,
+            is_active=True,
+        )
+        cls.model = AIModel.objects.create(
+            model_key="yolo-kimchi-v1.0",
+            model_name="YOLO 이물 검출",
+            model_version="v1.0",
+            weight_path="weights/best.pt",
+            is_active=True,
+        )
+
+    def setUp(self):
+        self.media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.media)
+        override = override_settings(
+            MEDIA_ROOT=self.media, FRAME_DIR=self.media / "frames"
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        self.now = self.at(10, 16, 5)
+        self.client.credentials(HTTP_X_SIGNAL_KEY="test-signal-key")
+
+    @staticmethod
+    def at(hour, minute, second=0, day=10):
+        return timezone.make_aware(datetime(2026, 12, day, hour, minute, second))
+
+    def call(self, method="get"):
+        with mock.patch("django.utils.timezone.now", return_value=self.now):
+            return getattr(self.client, method)(self.url)
+
+    def photo(self, hour, minute, second=0, day=10):
+        folder = self.media / "frames" / "2026" / "12" / f"{day:02d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{hour:02d}{minute:02d}{second:02d}.jpg").write_bytes(b"jpg")
+
+    def make_job(self, session, minute, status, hour=10, day=10):
+        scheduled_at = self.at(hour, minute, day=day)
+        job = InspectionJob.objects.create(
+            session=session,
+            device=self.camera,
+            request_key=uuid.uuid4(),
+            scheduled_at=scheduled_at,
+            frame_ref=f"frames/2026/12/{day:02d}/{hour:02d}{minute:02d}00.jpg",
+            captured_at=scheduled_at,
+            status=status,
+            started_at=None if status == JobStatus.PENDING else scheduled_at,
+            error_message="AI 서버 응답 없음" if status == JobStatus.FAILED else "",
+        )
+        InspectionJob.objects.filter(pk=job.pk).update(
+            created_at=scheduled_at + timedelta(seconds=3)
+        )
+        return job
+
+    def make_unknown(self, session, minute, hour=10, day=10, reviewed=False):
+        job = self.make_job(session, minute, JobStatus.SUCCESS, hour=hour, day=day)
+        event = InferenceEvent.objects.create(
+            job=job,
+            ai_model=self.model,
+            frame_ref=job.frame_ref,
+            predicted_label="clean",
+            decision=Decision.UNKNOWN,
+            rule_version="R1.0",
+            detect_count=0,
+            captured_at=job.captured_at,
+        )
+        if reviewed:
+            ManualReview.objects.create(
+                inference_event=event,
+                reviewer=self.worker,
+                review_decision=ReviewDecision.OK,
+            )
+
+    # ---------- 신호등 키 ----------
+
+    def test_key_required(self):
+        for key in (None, "wrong-key"):
+            if key is None:
+                self.client.credentials()
+            else:
+                self.client.credentials(HTTP_X_SIGNAL_KEY=key)
+            with self.subTest(key=key):
+                self.assertEqual(self.call().status_code, 403)
+
+    def test_camera_key_is_not_a_signal_key(self):
+        # 카메라 키로는 신호등 API를 못 씀 (반대도 마찬가지: 카메라 API는 X-Camera-Key만 봄)
+        self.client.credentials(HTTP_X_CAMERA_KEY="test-camera-key")
+        self.assertEqual(self.call().status_code, 403)
+        self.client.credentials(HTTP_X_SIGNAL_KEY="test-camera-key")
+        self.assertEqual(self.call().status_code, 403)
+
+    def test_login_token_is_not_a_signal_key(self):
+        # 사람 로그인(JWT)은 신호등 API에 쓰이지 않음: 관리자라도 키가 없으면 403
+        self.client.credentials()
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.call().status_code, 403)
+
+    @override_settings(SIGNAL_KEY="")
+    def test_empty_setting_refuses_all(self):
+        # .env에 키가 없으면 빈 머리글도 통과하지 않음
+        self.client.credentials(HTTP_X_SIGNAL_KEY="")
+        self.assertEqual(self.call().status_code, 403)
+
+    def test_read_only(self):
+        # 키가 맞아도 읽기만: 쓰는 요청은 405
+        for method in ("post", "put", "patch", "delete"):
+            with self.subTest(method=method):
+                self.assertEqual(self.call(method).status_code, 405)
+
+    # ---------- 지금 값 ----------
+
+    def test_nothing_yet(self):
+        # 아침 첫 확인 전: 감시 값 · 세션 · 사진 · 요청이 없으면 null, 남은 일 0
+        response = self.call()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data,
+            {
+                "now": "2026-12-10T10:16:05+09:00",
+                "monitor": {"last_seen_at": None},
+                "session": None,
+                "frame_at": None,
+                "job": None,
+                "open_alerts": 0,
+                "pending_reviews": 0,
+            },
+        )
+
+    def test_no_active_monitor(self):
+        Device.objects.filter(pk=self.monitor.pk).update(is_active=False)
+        self.assertIsNone(self.call().data["monitor"])
+
+    def test_running_values(self):
+        # 가동 중: 감시 수신 시각, 가동 세션, 오늘 최신 사진(지금 뒤 · 어제 사진은 뺌), 최근 요청(상태 · 시각만)
+        Device.objects.filter(pk=self.monitor.pk).update(
+            last_seen_at=self.at(10, 16, 0)
+        )
+        session = InspectionSession.objects.create(
+            started_by=self.worker, started_at=self.at(8, 0, 37), interval_sec=60
+        )
+        for minute in (14, 15):
+            self.photo(10, minute, 1)
+        self.photo(10, 17, 1)
+        self.photo(23, 59, 1, day=9)
+        self.make_job(session, 14, JobStatus.SUCCESS)
+        latest = self.make_job(session, 15, JobStatus.RUNNING)
+        data = self.call().data
+        self.assertEqual(data["monitor"], {"last_seen_at": "2026-12-10T10:16:00+09:00"})
+        self.assertEqual(
+            data["session"],
+            {
+                "status": SessionStatus.RUNNING,
+                "started_at": "2026-12-10T08:00:37+09:00",
+                "ended_at": None,
+                "interval_sec": 60,
+            },
+        )
+        self.assertEqual(data["frame_at"], "2026-12-10T10:15:01+09:00")
+        self.assertEqual(
+            data["job"],
+            {
+                "id": latest.id,
+                "status": JobStatus.RUNNING,
+                "captured_at": "2026-12-10T10:15:00+09:00",
+                "created_at": "2026-12-10T10:15:03+09:00",
+                "started_at": "2026-12-10T10:15:00+09:00",
+                "finished_at": None,
+            },
+        )
+
+    def test_failed_job_hides_error_message(self):
+        # Pi 화면에는 상태만: 오류 문구 · 사진 경로는 내보내지 않음
+        session = InspectionSession.objects.create(
+            started_by=self.worker, started_at=self.at(8, 0, 37)
+        )
+        self.make_job(session, 15, JobStatus.FAILED)
+        job = self.call().data["job"]
+        self.assertEqual(job["status"], JobStatus.FAILED)
+        self.assertNotIn("error_message", job)
+        self.assertNotIn("frame_ref", job)
+
+    def test_pinned_job(self):
+        # ?job=번호: 다음 요청이 생겨도 Pi가 붙잡은 요청 한 건을 계속 줌, 없는 번호는 null, 숫자가 아니면 400
+        session = InspectionSession.objects.create(
+            started_by=self.worker, started_at=self.at(8, 0, 37)
+        )
+        pinned = self.make_job(session, 14, JobStatus.SUCCESS)
+        self.make_job(session, 15, JobStatus.PENDING)
+        with mock.patch("django.utils.timezone.now", return_value=self.now):
+            data = self.client.get(self.url, {"job": pinned.id}).data
+            missing = self.client.get(self.url, {"job": pinned.id + 100}).data
+            wrong = [self.client.get(self.url, {"job": v}) for v in ("abc", "0")]
+        self.assertEqual(data["job"]["id"], pinned.id)
+        self.assertEqual(data["job"]["status"], JobStatus.SUCCESS)
+        self.assertIsNone(missing["job"])
+        for response in wrong:
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("job", response.data)
+
+    def test_stopped_values(self):
+        # 저녁 꺼짐 확인: 마지막 세션이 끝남, 열린 경보 수 · 오늘 재검수 대기 수
+        old = InspectionSession.objects.create(
+            started_by=self.worker,
+            started_at=self.at(8, 0, 37, day=9),
+            status=SessionStatus.STOPPED,
+            ended_by=self.worker,
+            ended_at=self.at(17, 20, day=9),
+        )
+        today = InspectionSession.objects.create(
+            started_by=self.worker,
+            started_at=self.at(8, 0, 37),
+            status=SessionStatus.STOPPED,
+            ended_by=self.worker,
+            ended_at=self.at(10, 16, 0),
+        )
+        self.make_unknown(today, 10)
+        self.make_unknown(today, 11, reviewed=True)
+        self.make_unknown(old, 10, day=9)
+        Alert.objects.create(
+            device=self.monitor,
+            alert_type=AlertType.MONITOR_OFFLINE,
+            message="감시 카메라 끊김",
+        )
+        Alert.objects.create(
+            device=self.monitor,
+            alert_type=AlertType.MONITOR_OFFLINE,
+            message="감시 카메라 끊김",
+            status=AlertStatus.RESOLVED,
+            resolved_at=self.at(9, 0),
+        )
+        data = self.call().data
+        self.assertEqual(data["session"]["status"], SessionStatus.STOPPED)
+        self.assertEqual(data["session"]["ended_at"], "2026-12-10T10:16:00+09:00")
+        self.assertEqual(data["open_alerts"], 1)
+        self.assertEqual(data["pending_reviews"], 1)
+
+    def test_reads_only(self):
+        # 1초마다 물어도 아무것도 바뀌지 않음 (요청 · 경보 · 장치 수신 시각 그대로)
+        InspectionSession.objects.create(
+            started_by=self.worker, started_at=self.at(8, 0, 37)
+        )
+        self.photo(10, 16, 1)
+        for _ in range(3):
+            self.assertEqual(self.call().status_code, 200)
+        self.assertFalse(InspectionJob.objects.exists())
+        self.assertFalse(Alert.objects.exists())
+        self.assertIsNone(Device.objects.get(pk=self.camera.pk).last_seen_at)

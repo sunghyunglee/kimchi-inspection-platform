@@ -171,6 +171,20 @@ k -n kimchi rollout restart deployment/django
 python3 k8s/jetson_endpoint.py | k apply -f -
 ```
 
+## 신호등
+
+- 라즈베리파이 신호등(`edge/raspberry/README.md`)이 1초마다 `GET /api/v1/signal/status/`로 지금 값을 읽음: 서버 시각 `now`, 감시 카메라 최종 수신 시각 `monitor`, 가장 최근 세션 `session`, 오늘 가장 최근 사진 시각 `frame_at`, 가장 최근 검사 요청 `job`(상태 · 시각만, `?job=번호`면 그 요청), 열린 경보 수 `open_alerts`, 오늘 재검수 대기 수 `pending_reviews`
+- 읽기만 하고 아무것도 바꾸지 않음 (쓰는 요청은 405, 새 로그 없음). 켜짐 · 꺼짐 판단(초록 · 빨강)은 Pi가 함
+- 사람 로그인 대신 머리글 `X-Signal-Key` = `.env`의 `SIGNAL_KEY` (카메라 키와 다른 값). 틀리거나 비어 있으면 403
+- Pi에서 부르는 주소: Pi 안 `http://127.0.0.1:18000` = SSH 터널로 이 PC의 Django port-forward 18000 (터널이나 port-forward가 끊기면 켜짐 확인 1번 플랫폼이 빨강)
+- 신호등 키 만들기 (값을 화면에 찍지 않음, `.env`에 `SIGNAL_KEY` 줄이 있으면 새 값으로 바꿈) → Secret → Django 다시 켜기. 키를 바꾸면 Pi에도 다시 보냄 (`edge/raspberry/send.sh`)
+
+```bash
+sed -i '/^SIGNAL_KEY=/d' .env && python3 -c "import secrets; print('SIGNAL_KEY=' + secrets.token_urlsafe(32))" >> .env
+python3 k8s/secrets_from_env.py | k apply -f -
+k -n kimchi rollout restart deployment/django
+```
+
 ## 다른 AI 서버로 되돌리기
 
 - EC2 (터널): EC2를 켜고 PC의 `~/.config/kimchi14/target` IP와 `~/.ssh/known_hosts`(서버 지문을 확인한 뒤)를 고친 다음, `01-config.yaml`의 `AI_SERVER_URL`을 `http://ec2-link:8001`로, `09-prometheus.yaml`의 `ai-server` 수집을 `ec2-link:8001`로, `12-ec2-link.yaml`의 `replicas`를 1로 바꿈. 터널 이미지 `kimchi-ec2-link:1.0`이 없으면 `docker build -t kimchi-ec2-link:1.0 docker/ec2-link` → `minikube -p kimchi-k8s image load --daemon kimchi-ec2-link:1.0`

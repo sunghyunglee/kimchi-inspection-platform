@@ -22,6 +22,7 @@ SECRETS = {
         "DB_PASSWORD",
         "POSTGRES_ADMIN_PASSWORD",
         "CAMERA_KEY",
+        "SIGNAL_KEY",
     ],
     "grafana-secret": ["GRAFANA_ADMIN_PASSWORD", "DISCORD_WEBHOOK_URL"],
 }
