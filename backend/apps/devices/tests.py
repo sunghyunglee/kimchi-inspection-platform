@@ -302,8 +302,10 @@ class DevicePageTest(TestCase):
             "modelBadge",
             "refreshButton",
             "deviceTableBody",
+            "devicePager",
             "monitorPanel",
             "alertTableBody",
+            "alertHistoryPager",
             "readyList",
             "registerForm",
         ]:

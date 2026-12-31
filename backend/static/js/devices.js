@@ -16,6 +16,9 @@ const AUTO_RESOLVE_TEXT = {
     MONITOR_CHECK: "자동",
 };
 const CHECK_MARK = { ok: "✓", fail: "✗", wait: "…" };
+const DEVICE_COLUMNS = 9;
+const ALERT_COLUMNS = 6;
+const PAGE_SIZE = 5; // 카메라 목록 · 카메라 경보 이력 한 쪽 5줄 (마지막 쪽 · 0건도 빈 줄로 5줄, ui.js fillRows)
 
 const pageMessage = document.getElementById("pageMessage");
 const lastUpdatedText = document.getElementById("lastUpdated");
@@ -31,6 +34,14 @@ let devices = []; // 마지막으로 받은 카메라 목록
 let loadedAt = null; // 마지막 갱신 시각 = 상대 시간 "(N초 전)"과 30초 판단의 기준
 let refreshRun = null; // 진행 중인 전체 불러오기
 let refreshAgain = false; // 불러오는 중에 변경이 성공하면 끝난 뒤 한 번 더
+let alertRows = []; // 마지막으로 그린 경보 이력 (쪽을 넘기면 이것으로 다시 그림)
+
+const devicePager = createListPager(document.getElementById("devicePager"), PAGE_SIZE, () =>
+    renderDeviceTable(devices)
+);
+const alertPager = createListPager(document.getElementById("alertHistoryPager"), PAGE_SIZE, () =>
+    renderAlerts(alertRows)
+);
 
 class ApiError extends Error {
     constructor(status, message) {
@@ -46,6 +57,8 @@ async function initDevicesPage() {
     if (!me) {
         return;
     }
+    fillRows(deviceTableBody, DEVICE_COLUMNS, PAGE_SIZE); // 불러오기 전에도 표 자리 5줄
+    fillRows(alertTableBody, ALERT_COLUMNS, PAGE_SIZE);
     startClock();
     refreshButton.addEventListener("click", () => refreshAll({ clearMessage: true }));
     registerForm.addEventListener("submit", registerDevice);
@@ -121,7 +134,7 @@ async function loadModel() {
 // E04: 카메라마다 GET /api/v1/devices/{id}/alerts/?days=7 (사용 안 함 포함), 합쳐 발생 최신순
 async function loadAlerts(list) {
     if (!list.length) {
-        renderTableMessage(alertTableBody, 6, "최근 7일 카메라 경보가 없습니다.");
+        showTableMessage(alertTableBody, ALERT_COLUMNS, "최근 7일 카메라 경보가 없습니다.", alertPager);
         return;
     }
     const results = await Promise.allSettled(list.map((device) => fetchDeviceAlerts(device)));
@@ -138,7 +151,7 @@ async function loadAlerts(list) {
         }
     });
     if (failed.length === list.length) {
-        renderTableMessage(alertTableBody, 6, "경보 이력을 불러오지 못했습니다.");
+        showTableMessage(alertTableBody, ALERT_COLUMNS, "경보 이력을 불러오지 못했습니다.", alertPager);
         return;
     }
     if (failed.length) {
@@ -274,17 +287,19 @@ async function setActive(deviceId, isActive, button) {
 
 // ---------- 그리기 ----------
 
+// 한 쪽 5줄 (긴 장치명은 한 줄에서 … , 마우스를 올리면 전체). [사용 중 지정]은 전체 목록으로 판단
 function renderDeviceTable(list) {
     deviceTableBody.replaceChildren();
     if (!list.length) {
-        renderTableMessage(
+        showTableMessage(
             deviceTableBody,
-            9,
-            "등록된 카메라가 없습니다. 오른쪽 카메라 등록에서 추가하세요."
+            DEVICE_COLUMNS,
+            "등록된 카메라가 없습니다. 오른쪽 카메라 등록에서 추가하세요.",
+            devicePager
         );
         return;
     }
-    list.forEach((device) => {
+    devicePager.slice(list).forEach((device) => {
         const isMonitor = device.device_role === "MONITOR";
         const row = document.createElement("tr");
         row.dataset.deviceId = device.id;
@@ -292,7 +307,7 @@ function renderDeviceTable(list) {
             row.classList.add("is-selected"); // E03에 보이는 카메라
         }
         addCell(row, device.device_code);
-        addCell(row, device.device_name).className = "cell-wrap";
+        addCell(row, device.device_name);
         addCell(row).append(
             makeBadge("role-badge", ROLE_TEXT[device.device_role] || device.device_role, {
                 deviceRole: device.device_role,
@@ -311,6 +326,8 @@ function renderDeviceTable(list) {
         addActiveButton(addCell(row), device, list);
         deviceTableBody.append(row);
     });
+    fillRows(deviceTableBody, DEVICE_COLUMNS, PAGE_SIZE);
+    markClipped(deviceTableBody);
 }
 
 // E02: 사용 중이면 [사용 중지], 아니면 [사용 중 지정] (같은 역할에 사용 중 카메라가 있으면 꺼 둠)
@@ -337,11 +354,11 @@ function addActiveButton(cell, device, list) {
     cell.append(button);
 }
 
-// E03: 사용 중 감시 카메라 1대
+// E03: 사용 중 감시 카메라 1대 (없으면 안내 글, 상세 칸은 자리를 남겨 아래 칸이 안 움직임)
 function renderMonitor(list) {
     const monitor = list.find((device) => device.device_role === "MONITOR" && device.is_active);
     document.getElementById("monitorEmpty").hidden = Boolean(monitor);
-    document.getElementById("monitorBody").hidden = !monitor;
+    document.getElementById("monitorBody").classList.toggle("is-off", !monitor);
     document.getElementById("monitorCode").textContent = monitor ? monitor.device_code : "";
     if (!monitor) {
         return;
@@ -366,6 +383,7 @@ function renderMonitor(list) {
         formatRecent(monitor.motion_started_at, "없음 · 최근 1분 안에 움직임이 없어 비어 있음")
     );
     setText("monitorCreated", formatDateTime(monitor.created_at));
+    markClipped(document.getElementById("monitorInfo"));
 }
 
 // E06: 사용 중 모델 · 규칙 (live 실패면 null)
@@ -417,14 +435,15 @@ function setCheck(name, state, value) {
     item.querySelector(".check-value").textContent = value;
 }
 
-// E04: 합친 경보 이력
+// E04: 합친 경보 이력, 한 쪽 5줄 (긴 사유는 한 줄에서 … , 마우스를 올리면 전체)
 function renderAlerts(rows) {
+    alertRows = rows;
     alertTableBody.replaceChildren();
     if (!rows.length) {
-        renderTableMessage(alertTableBody, 6, "최근 7일 카메라 경보가 없습니다.");
+        showTableMessage(alertTableBody, ALERT_COLUMNS, "최근 7일 카메라 경보가 없습니다.", alertPager);
         return;
     }
-    rows.forEach((alert) => {
+    alertPager.slice(rows).forEach((alert) => {
         const row = document.createElement("tr");
         row.title = alert.message;
         addCell(row, formatKst(alert.created_at));
@@ -436,9 +455,11 @@ function renderAlerts(rows) {
         addCell(row, alert.device_code);
         addCell(row, formatGap(alert.gap_started_at, alert.gap_ended_at));
         addCell(row, alert.status === "OPEN" ? "열림" : formatKst(alert.resolved_at));
-        addCell(row, resolveText(alert)).className = "cell-wrap"; // 사유가 길면 줄바꿈
+        addCell(row, resolveText(alert));
         alertTableBody.append(row);
     });
+    fillRows(alertTableBody, ALERT_COLUMNS, PAGE_SIZE);
+    markClipped(alertTableBody);
 }
 
 // 해소 방식 · 사유: 열림 / 수동 · 이름 · "사유" / 자동 (경보 종류별)
@@ -469,6 +490,13 @@ function isRecent(value, seconds) {
 }
 
 // ---------- 공통 도우미 ----------
+
+// 표를 안내 한 줄(없음 · 오류)로 바꾸고 빈 줄을 채워 5줄 (쪽 버튼은 자리만 남김)
+function showTableMessage(tbody, columns, text, pager) {
+    renderTableMessage(tbody, columns, text);
+    fillRows(tbody, columns, PAGE_SIZE);
+    pager.slice([]);
+}
 
 // 401 = 재발급도 실패(apiFetch가 로그아웃 중), 403 = 관리자가 아님 → 작업자 화면
 function handleAuthStatus(status) {

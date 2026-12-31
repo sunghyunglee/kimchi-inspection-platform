@@ -20,9 +20,9 @@
     <span id="modelBadge" class="badge">사용 중 모델 확인 중</span>
     <span id="clockText" class="muted"></span>
     <span id="lastUpdated" class="muted"></span>
-    <button type="button" id="refreshButton" class="btn-ghost" disabled>불러오는 중…</button>
+    <p id="pageMessage" class="form-message" role="status"></p>
+    <button type="button" id="refreshButton" class="btn-ghost btn-small" disabled>불러오는 중…</button>
 </section>
-<p id="pageMessage" class="form-message" role="status"></p>
 
 <div class="devices-layout">
     <div class="devices-main">
@@ -33,7 +33,7 @@
                 <p class="muted panel-hint">역할마다 사용 중은 1대만 · 지우지 않고 사용 중지</p>
             </div>
             <div class="table-wrap">
-                <table id="deviceTable" class="data-table">
+                <table id="deviceTable" class="data-table fixed-table">
                     <thead>
                         <tr>
                             <th>장치코드</th>
@@ -52,6 +52,7 @@
                     </tbody>
                 </table>
             </div>
+            <nav id="devicePager" class="pager is-idle" aria-label="카메라 목록 쪽"></nav>
             <p class="muted table-note">검사 카메라: 최종 수신 = 마지막 사진. 감시 카메라: 최종 수신 = 마지막 영상, 마지막 움직임 · 흐름 시작은 최신 값만 저장합니다(이력 없음). 검사 카메라의 움직임 칸은 항상 비어 있습니다.</p>
         </section>
 
@@ -64,7 +65,7 @@
             <div id="monitorBody" class="monitor-body">
                 <div id="monitorVideo" class="video-box">라이브 영상은 감시 카메라 판단(PL-08) 단계에서 연결합니다.</div>
                 <div>
-                    <dl id="monitorInfo" class="info-list">
+                    <dl id="monitorInfo" class="info-list is-oneline">
                         <dt>장치코드 · 이름</dt><dd id="monitorName">-</dd>
                         <dt>역할 · 종류</dt><dd id="monitorRoleType">-</dd>
                         <dt>최종 영상 수신</dt><dd id="monitorLastSeen">-</dd>
@@ -84,7 +85,7 @@
                 <p class="muted panel-hint">최근 7일 · 경보는 세션이 열려 있을 때만 생김</p>
             </div>
             <div class="table-wrap">
-                <table id="alertTable" class="data-table">
+                <table id="alertTable" class="data-table fixed-table">
                     <thead>
                         <tr>
                             <th>발생</th>
@@ -100,6 +101,7 @@
                     </tbody>
                 </table>
             </div>
+            <nav id="alertHistoryPager" class="pager is-idle" aria-label="카메라 경보 이력 쪽"></nav>
         </section>
     </div>
 
