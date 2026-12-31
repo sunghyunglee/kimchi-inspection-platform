@@ -24,6 +24,8 @@ x-backend: &backend
     INSPECTION_INTERVAL_SEC: ${INSPECTION_INTERVAL_SEC}
     # 카메라 API(Django)가 씀. .env에 없으면 빈 값 = 카메라 API 거절
     CAMERA_KEY: ${CAMERA_KEY:-}
+    # 신호등 API(Django)가 씀. .env에 없으면 빈 값 = 신호등 API 거절
+    SIGNAL_KEY: ${SIGNAL_KEY:-}
   volumes:
     # 검사 카메라 사진 (settings.py MEDIA_ROOT = /app/media)
     # 시뮬레이터가 쓰고, Worker가 읽어 AI 서버로 보내고, Django가 화면에 보여 줌

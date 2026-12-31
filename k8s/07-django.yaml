@@ -34,7 +34,7 @@ spec:
           image: kimchi-backend:1.0
           imagePullPolicy: Never
           command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
-          # settings.py가 읽는 이름 그대로: 비밀 아닌 값은 ConfigMap, 비밀 값 3개는 Secret
+          # settings.py가 읽는 이름 그대로: 비밀 아닌 값은 ConfigMap, 비밀 값 4개는 Secret
           envFrom:
             - configMapRef:
                 name: kimchi-config
@@ -55,6 +55,12 @@ spec:
                 secretKeyRef:
                   name: kimchi-secret
                   key: CAMERA_KEY
+            # 신호등 API의 신호등 키 (Worker · Beat에는 넣지 않음)
+            - name: SIGNAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kimchi-secret
+                  key: SIGNAL_KEY
           ports:
             - containerPort: 8000
           # 로그인 화면이 열려야 Ready (compose.yaml healthcheck와 같은 주소)

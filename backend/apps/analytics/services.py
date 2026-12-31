@@ -1,10 +1,13 @@
 """
-마감 집계 (PL-06)와 일별 통계: 마감 조건 확인 · 일일 마감 · 일별 통계 조회
+마감 집계 (PL-06)와 일별 통계: 마감 조건 확인 · 일일 마감 · 일별 통계 조회,
+라즈베리파이 신호등이 읽는 확인 값 (켜짐 · 꺼짐 확인, 읽기만)
 집계는 오늘 KPI와 같은 계산(final_decision_fields · gap_minutes)을 대상 날짜로 불러
 대시보드 숫자와 마감 숫자가 같게 맞춤. 날짜는 모두 한국시간 (BR-13)
 """
 
 from apps.alerts.models import Alert, AlertStatus
+from apps.alerts.services import active_camera
+from apps.devices.models import DeviceRole
 from apps.inspections.models import (
     Decision,
     DetectionResult,
@@ -14,7 +17,11 @@ from apps.inspections.models import (
     JobStatus,
     SessionStatus,
 )
-from apps.inspections.services import final_decision_fields, gap_minutes
+from apps.inspections.services import (
+    final_decision_fields,
+    find_latest_frame,
+    gap_minutes,
+)
 from django.conf import settings
 from django.db import OperationalError, connection, transaction
 from django.db.models import Avg, Count, FloatField, Q, Sum
@@ -250,4 +257,42 @@ def daily_stats(date_from, date_to):
         .values("class_id", "class_name")
         .annotate(detect_count=Sum("detect_count"), event_count=Sum("event_count"))
         .order_by("class_id"),
+    }
+
+
+# ---------- 신호등 확인 값 (라즈베리파이, 읽기만) ----------
+
+
+def signal_status(now=None, job_id=None):
+    """
+    라즈베리파이 신호등이 1초마다 읽는 값 (GET /api/v1/signal/status/). 아무것도 바꾸지 않음
+    켜짐 · 꺼짐 판단은 Pi(edge/raspberry/check_rules.py)가 함: Pi는 [확인]을 누른 뒤의 서버 시각(now)을 기준으로
+    그 뒤에 새로 생긴 값만 인정하므로, 여기서는 지금 있는 값을 그대로 모아 줌
+    - monitor: 사용 중 감시 카메라의 최종 수신 시각 (지금은 라인 시뮬레이터가 넣음)
+    - session: 가장 최근 세션 (가동 중이면 그 세션, 아니면 마지막으로 끝난 세션)
+    - frame_at: 오늘 사진 폴더의 가장 최근 사진 촬영 시각 (검사 접수가 고르는 것과 같은 find_latest_frame)
+    - job: 가장 최근 검사 요청, job_id를 주면 그 요청 (상태 · 시각만, 오류 문구 · 사진 경로는 주지 않음)
+      Pi는 켜짐 5번에서 기준 뒤 첫 요청의 번호를 붙잡아 6 · 7번(시작 · 완료)을 그 한 건으로 확인
+    - open_alerts · pending_reviews: 마감 조건(close_checks)의 열린 경보 · 오늘 재검수 대기 수
+    """
+    now = now or timezone.now()
+    monitor = active_camera(DeviceRole.MONITOR)
+    session = InspectionSession.objects.order_by("-started_at", "-id").first()
+    start_of_day = timezone.localtime(now).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    frame = find_latest_frame(since=start_of_day, now=now)
+    jobs = InspectionJob.objects.order_by("-created_at", "-id")
+    job = (jobs.filter(id=job_id) if job_id else jobs).first()
+    counts = {
+        check["key"]: check["count"] for check in close_checks(timezone.localdate(now))
+    }
+    return {
+        "now": now,
+        "monitor": monitor,
+        "session": session,
+        "frame_at": frame[1] if frame else None,
+        "job": job,
+        "open_alerts": counts["alerts"],
+        "pending_reviews": counts["reviews"],
     }
