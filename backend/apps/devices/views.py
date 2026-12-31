@@ -46,7 +46,7 @@ class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     permission_classes = [permissions.IsAuthenticated, IsAdminRole]
 
     def create(self, request, *args, **kwargs):
-        serializer = DeviceSerializer(data=request.data)
+        serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         device = services.create_device(**serializer.validated_data)
         return Response(DeviceSerializer(device).data, status=status.HTTP_201_CREATED)
@@ -56,7 +56,7 @@ class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         serializer = DeviceUpdateSerializer(device, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         device = services.update_device(device, **serializer.validated_data)
-        return Response(DeviceSerializer(device).data, status=status.HTTP_200_OK)
+        return Response(DeviceSerializer(device).data)
 
     @action(detail=True, methods=["get"])
     def alerts(self, request, pk=None):
