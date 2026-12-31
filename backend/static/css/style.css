@@ -191,6 +191,8 @@ a.btn-primary { display: inline-block; text-decoration: none; } /* 버튼 모양
 .alert-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .alert-head time { margin-left: auto; color: var(--muted); font-size: 12px; }
 .alert-empty { padding: 8px 2px; font-size: 12px; }
+.alert-pager { margin: 0 0 12px; } /* 경보 칸 쪽 버튼 (아래 요약 글과 붙지 않게) */
+.alert-page-text { min-width: 56px; text-align: center; }
 .alert-badge[data-alert-type="UNKNOWN"] { color: var(--yellow); border-color: var(--yellow); }
 .kpi-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
 .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }

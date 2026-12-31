@@ -136,6 +136,15 @@
             </div>
             <ul id="openAlertList" class="alert-list"></ul>
             <ul id="resolvedAlertList" class="alert-list is-resolved"></ul>
+            <!-- 한 쪽 5장 (열린 경보 → 오늘 해소된 경보), 한 쪽뿐이면 숨김 -->
+            <nav id="alertPager" class="pager alert-pager" aria-label="경보 쪽" hidden>
+                <span id="alertPagerSummary" class="muted"></span>
+                <div class="pager-buttons">
+                    <button type="button" id="alertPrev" class="pager-button" data-step="-1" aria-label="이전 쪽">‹</button>
+                    <span id="alertPageText" class="alert-page-text"></span>
+                    <button type="button" id="alertNext" class="pager-button" data-step="1" aria-label="다음 쪽">›</button>
+                </div>
+            </nav>
             <p id="alertSummary" class="muted table-note">-</p>
         </section>
     </div>

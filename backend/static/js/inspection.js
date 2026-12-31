@@ -3,6 +3,7 @@
 // 나머지는 화면을 그리는 도우미. 사용자 값과 API 값은 textContent로만 넣는다
 // WebSocket 전까지 실시간 현황을 10초마다 다시 불러온다 (10번 단계에서 connectWs()가 이 타이머를 대신함)
 const REFRESH_SEC = 10;
+const ALERT_PAGE_SIZE = 5; // 경보 칸 한 쪽 카드 수 (열린 경보 → 오늘 해소된 경보 순서)
 const ALERT_TYPE_TEXT = {
     UNKNOWN: "UNKNOWN",
     INSPECTION_GAP: "검사 공백",
@@ -41,6 +42,8 @@ let shownJobId = null; // 상세 칸에 보이는(또는 불러온) 검사 요�
 let detailRequestId = null; // 마지막으로 요청한 상세 id (늦게 온 응답은 버림)
 let detail = null; // 상세 칸에 보이는 상세 응답
 let frameStatus = "none"; // 판정 사진 상태: none · loading · ok · error
+let alertPage = 1; // 경보 칸에 보이는 쪽 (10초 갱신 때 그대로)
+let knownOpenAlertIds = null; // 지난번 열린 경보 id (새 경보가 열리면 1쪽으로)
 
 // ---------- 화면 진입 ----------
 
@@ -57,6 +60,7 @@ async function initInspectionPage() {
     latestButton.addEventListener("click", clearSelection);
     frameImage.addEventListener("load", onFrameLoad);
     frameImage.addEventListener("error", onFrameError);
+    document.getElementById("alertPager").addEventListener("click", onAlertPagerClick);
     document.addEventListener("visibilitychange", onVisibilityChange);
     await reloadLive();
     startAutoRefresh();
@@ -675,24 +679,64 @@ function drawBoxes() {
 
 // ---------- E09 경보 ----------
 
+// 경보 칸: 열린 경보 → 오늘 해소된 경보 순서로 이어 붙여 한 쪽 ALERT_PAGE_SIZE장씩 (해소가 많아도 칸이 길어지지 않게)
+// 새 경보가 열리면 1쪽 맨 앞에 보이게 돌아가고, 그 밖에는 10초 갱신 때 보던 쪽을 그대로 둠
 function renderAlerts(data) {
-    const openList = document.getElementById("openAlertList");
-    const resolvedList = document.getElementById("resolvedAlertList");
-    openList.replaceChildren(
-        ...(data.open_alerts.length
-            ? data.open_alerts.map((alert) => renderAlert(alert))
-            : [emptyItem("열린 경보가 없습니다.")])
+    const open = data.open_alerts;
+    const resolved = data.resolved_alerts_today;
+    if (knownOpenAlertIds && open.some((alert) => !knownOpenAlertIds.has(alert.id))) {
+        alertPage = 1;
+    }
+    knownOpenAlertIds = new Set(open.map((alert) => alert.id));
+    const total = open.length + resolved.length;
+    const lastPage = Math.max(1, Math.ceil(total / ALERT_PAGE_SIZE));
+    alertPage = Math.min(alertPage, lastPage); // 해소 목록이 줄어 쪽 수가 줄면 마지막 쪽
+    const first = (alertPage - 1) * ALERT_PAGE_SIZE; // 이 쪽 첫 카드의 순번 (0부터, 열린 경보부터 셈)
+    const openShown = open.slice(first, first + ALERT_PAGE_SIZE);
+    const resolvedShown = resolved.slice(
+        Math.max(0, first - open.length),
+        first + ALERT_PAGE_SIZE - open.length
     );
-    resolvedList.replaceChildren(
-        ...(data.resolved_alerts_today.length
-            ? data.resolved_alerts_today.map((alert) => renderAlert(alert))
-            : [emptyItem("오늘 해소된 경보가 없습니다.")])
+    document.getElementById("openAlertList").replaceChildren(
+        ...(open.length
+            ? openShown.map((alert) => renderAlert(alert))
+            : alertPage === 1
+              ? [emptyItem("열린 경보가 없습니다.")]
+              : [])
     );
-    setText("openAlertCount", `열림 ${data.open_alerts.length}`);
+    document.getElementById("resolvedAlertList").replaceChildren(
+        ...(resolved.length
+            ? resolvedShown.map((alert) => renderAlert(alert))
+            : alertPage === lastPage
+              ? [emptyItem("오늘 해소된 경보가 없습니다.")]
+              : [])
+    );
+    renderAlertPager(total, lastPage);
+    setText("openAlertCount", `열림 ${open.length}`);
     setText(
         "alertSummary",
-        `열림 ${data.open_alerts.length} · 오늘 해소 ${data.resolved_alerts_today.length} · 재검수 대기 ${data.kpi.review_waiting}`
+        `열림 ${open.length} · 오늘 해소 ${resolved.length} · 재검수 대기 ${data.kpi.review_waiting}`
     );
+}
+
+// 쪽 버튼 ‹ 2 / 19 › (한 쪽뿐이면 숨김). 모양은 검사 이력 · 재검수 화면의 쪽 버튼과 같음
+function renderAlertPager(total, lastPage) {
+    const first = (alertPage - 1) * ALERT_PAGE_SIZE + 1;
+    document.getElementById("alertPager").hidden = lastPage === 1;
+    setText("alertPagerSummary", `${total}건 중 ${first}–${Math.min(alertPage * ALERT_PAGE_SIZE, total)}`);
+    setText("alertPageText", `${alertPage} / ${lastPage}`);
+    document.getElementById("alertPrev").disabled = alertPage === 1;
+    document.getElementById("alertNext").disabled = alertPage === lastPage;
+}
+
+// 쪽 버튼: 서버에 다시 묻지 않고 마지막 실시간 현황으로 다시 그림
+function onAlertPagerClick(event) {
+    const button = event.target.closest("button[data-step]");
+    if (!button || button.disabled || !live) {
+        return;
+    }
+    alertPage += Number(button.dataset.step);
+    renderAlerts(live);
 }
 
 // 경보 카드 1개: 열린 것은 내용, 해소된 것은 해소 시각과 방식. 작업자 화면에는 수동 해소 버튼 없음
