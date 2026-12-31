@@ -208,7 +208,7 @@ class ReviewViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
             return ReviewListSerializer
         return ReviewCreateSerializer
 
-    def create(self, request):
+    def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         review = services.create_review(request.user, **serializer.validated_data)
