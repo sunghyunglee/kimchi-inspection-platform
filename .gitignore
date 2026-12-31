@@ -37,6 +37,12 @@ Thumbs.db
 # Logs
 *.log
 
+# 검사 카메라 프로그램 (Windows 폴더에서 쓰는 키 · 사진, 저장소 안에서 돌려도 올라가지 않게)
+camera.key
+edge/camera/photos/
+edge/camera/last-photo.txt
+edge/camera/gxipy-path.txt
+
 # Celery Beat 일정 기록 (celery beat가 실행한 폴더에 만듦)
 celerybeat-schedule*
 

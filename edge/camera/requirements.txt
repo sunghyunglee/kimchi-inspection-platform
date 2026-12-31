@@ -1,0 +1,4 @@
+# 검사 카메라 프로그램 (Windows Python 3.12). gxipy는 pip이 아니라 다흥카메라 SDK에 들어 있음, numpy는 gxipy 때문에 2 미만
+requests==2.34.2
+Pillow==13.0.0
+numpy==1.26.4
