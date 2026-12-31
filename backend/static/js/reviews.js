@@ -3,7 +3,8 @@
 // 번호 두 가지: 상세는 검사 요청 id(job), 저장과 주소는 검사 결과 id(event)
 // 자동 갱신 없음: 들어올 때 · [새로고침] · 저장 뒤에만 다시 부름 (결정 ①). 사용자 값과 API 값은 textContent로만 넣는다
 
-const PAGE_SIZE = 50; // 서버 HistoryPagination과 같음
+const PAGE_SIZE = 8; // 재검수 대기 한 쪽 줄 수: page_size로 서버에 보냄 (서버 기본 50)
+const TODAY_PAGE_SIZE = 8; // 오늘 처리한 재검수 한 쪽 줄 수 (화면 안에서 나눔)
 const QUEUE_COLUMNS = 6;
 const TODAY_COLUMNS = 7;
 const QUEUE_URL = "/api/v1/inspections/?decision=UNKNOWN&final=UNKNOWN"; // 날짜 없음 = 지난 날짜까지 전부
@@ -41,10 +42,20 @@ let resultSeq = 0; // 상세 요청 번호 (늦게 온 응답은 버림)
 let liveAlerts = null; // 마지막으로 받은 열린 경보 (live 실패면 null)
 let locked = false; // 불러오기 · 저장 중 (입력 · 줄 고르기 · 쪽 이동 · [새로고침] 잠금)
 let frameStatus = "none"; // 사진 상태: none · loading · ok · error
+let todayRows = []; // 오늘 처리한 재검수 (마지막으로 받은 값)
+// 오늘 처리한 재검수 쪽 나누기 (ui.js). 다시 불러와도 보던 쪽 유지
+const todayPager = createListPager(
+    document.getElementById("todayPager"),
+    TODAY_PAGE_SIZE,
+    () => renderToday(todayRows)
+);
 
 // ---------- 화면 진입 ----------
 
 async function initReviewsPage() {
+    // 불러오기 전에도 두 표 자리를 다 잡아 둠 (대기 8줄 · 오늘 8줄)
+    fillRows(queueTableBody, QUEUE_COLUMNS, PAGE_SIZE);
+    fillRows(todayTableBody, TODAY_COLUMNS, TODAY_PAGE_SIZE);
     me = await loadCurrentUser(); // 작업자 · 관리자 모두 저장 (FR-14)
     if (!me) {
         return;
@@ -120,7 +131,7 @@ async function runLocked(work) {
 // GET 재검수 대기 한 쪽. 네트워크 실패면 null
 async function fetchQueue(pageNo) {
     try {
-        return await apiFetch(`${QUEUE_URL}&page=${pageNo}`);
+        return await apiFetch(`${QUEUE_URL}&page=${pageNo}&page_size=${PAGE_SIZE}`);
     } catch (error) {
         return null;
     }
@@ -287,6 +298,8 @@ function renderQueue(data) {
     } else {
         queueTableBody.replaceChildren(...queueRows.map(renderQueueRow));
     }
+    fillRows(queueTableBody, QUEUE_COLUMNS, PAGE_SIZE); // 마지막 쪽 · 0건도 언제나 8줄 (ui.js)
+    markClipped(queueTableBody);
     renderQueueSummary();
     renderPager();
 }
@@ -302,7 +315,7 @@ function renderQueueRow(row) {
     addCell(tr, row.device_code);
     addCell(tr).append(decisionBadge(row.decision));
     addCell(tr, row.max_confidence === null ? "-" : row.max_confidence.toFixed(2));
-    addCell(tr, reasonsText(row.reasons)).className = "cell-wrap";
+    addCell(tr, reasonsText(row.reasons)); // 근거가 길면 한 줄로 줄이고 마우스를 올리면 전체
     const wait = addCell(tr, waitText(secondsSince(row.captured_at)));
     wait.className = "wait-cell";
     wait.dataset.capturedAt = row.captured_at;
@@ -334,12 +347,12 @@ function tickWaitCells() {
     });
 }
 
-// 쪽 버튼: ‹ · 1 · … · 지금 앞뒤 2개 · … · 끝 · › (1쪽뿐이면 숨김, SCR-03과 같은 규칙)
+// 쪽 버튼: ‹ · 1 · … · 지금 앞뒤 2개 · … · 끝 · › (1쪽뿐이면 안 보이게, 자리는 그대로, SCR-03과 같은 규칙)
 // history.js에서 복사해 고쳐 씀. 다른 점: renderPager는 인자 없이 page · queueCount를 씀, pageNumbers 안 목록 이름 numbers,
 // pagerButton에 data-off(원래 꺼진 ‹ · ›), lockPagerButtons는 새 함수. 두 화면 내용이 달라 ui.js에 넣지 않음 (쪽 버튼 화면이 더 생기면 그때 모음)
 function renderPager() {
     const last = Math.max(1, Math.ceil(queueCount / PAGE_SIZE));
-    queuePager.hidden = last === 1;
+    setPagerIdle(queuePager, last === 1);
     if (last === 1) {
         return;
     }
@@ -435,8 +448,9 @@ async function goPage(pageNo) {
 // 목록 자리 문구 + [다시 시도] (그 목록만 다시, 대기는 지금 쪽)
 function showQueueError() {
     renderTableMessage(queueTableBody, QUEUE_COLUMNS, "재검수 대기를 불러오지 못했습니다.");
+    fillRows(queueTableBody, QUEUE_COLUMNS, PAGE_SIZE);
     queueSummary.textContent = "-";
-    queuePager.hidden = true;
+    setPagerIdle(queuePager, true);
     if (!opened) {
         showResultMessage("왼쪽 대기 목록에서 결과를 고르세요"); // 처음 목록이 실패했을 때만 (고른 줄이 있으면 그대로)
     }
@@ -537,9 +551,10 @@ async function openResult(jobId) {
 }
 
 // 가운데 자리 문구 (빈 상태 · 불러오는 중 · 404 · 오류). retryJobId가 있으면 [다시 시도]. 입력은 잠김
+// 문구와 결과(resultBody)는 같은 자리에 겹쳐 둠 (is-off: 자리는 남김) → 결과를 골랐든 안 골랐든 칸 높이 같음
 function showResultMessage(text, retryJobId = null) {
     result = null;
-    resultBody.hidden = true;
+    resultBody.classList.add("is-off");
     setText("resultTitle", "선택한 결과");
     setText("resultIds", "");
     resultEmpty.textContent = text;
@@ -559,13 +574,14 @@ function renderResult(data) {
     result = data;
     resultEmpty.hidden = true;
     resultRetry.hidden = true;
-    resultBody.hidden = false;
+    resultBody.classList.remove("is-off");
     setText("resultTitle", `선택한 결과 · ${formatKst(data.captured_at)}`);
     setText("resultIds", `요청 #${data.id} · 결과 #${data.event_id}`);
     renderFrame(data);
     renderInfo(data);
     renderAlertLine();
     updateFormState();
+    markClipped(resultBody);
 }
 
 // E03 사진 + 이물 박스 (SCR-03과 같은 방식, 사진 원래 크기 대비 %)
@@ -619,21 +635,12 @@ function renderInfo(data) {
     setText("infoConfidence", data.max_confidence === null ? "-" : data.max_confidence.toFixed(2));
     setText("infoReasons", reasonsText(data.reasons));
     setText("infoRule", `${data.rule_version || "-"} · ${data.model_version || "-"}`);
-    const objects = document.getElementById("infoObjects");
-    if (!data.detections.length) {
-        const item = document.createElement("li");
-        item.className = "muted";
-        item.textContent = "검출된 이물 없음";
-        objects.replaceChildren(item);
-        return;
-    }
-    objects.replaceChildren(
-        ...data.detections.map((d) => {
-            const item = document.createElement("li");
-            const box = d.bbox.map((value) => Math.round(value)).join(", ");
-            item.textContent = `${d.class_id} ${d.class_name} · ${d.box_confidence.toFixed(2)} · [${box}]`;
-            return item;
-        })
+    // 이물은 한 줄로 이어 씀 (개수가 달라도 칸 높이 같음, 많으면 … 이고 마우스를 올리면 전체)
+    setText(
+        "infoObjects",
+        data.detections.length
+            ? data.detections.map((d) => `${d.class_id} ${d.class_name} ${d.box_confidence.toFixed(2)}`).join(", ")
+            : "검출된 이물 없음"
     );
 }
 
@@ -784,13 +791,16 @@ async function onRefresh() {
 
 // 촬영 · AI 판정 · 재검수 · 비고 · 재검수자 · 시각 · 최종 (정정이 있으면 「정정」, 다시 정정해 재검수와 같아져도)
 function renderToday(rows) {
+    todayRows = rows;
     todaySummary.textContent = `${rows.length}건`;
-    if (!rows.length) {
+    const shown = todayPager.slice(rows);
+    if (!shown.length) {
         renderTableMessage(todayTableBody, TODAY_COLUMNS, "오늘 처리한 재검수 없음");
+        fillRows(todayTableBody, TODAY_COLUMNS, TODAY_PAGE_SIZE);
         return;
     }
     todayTableBody.replaceChildren(
-        ...rows.map((row) => {
+        ...shown.map((row) => {
             const tr = document.createElement("tr");
             tr.dataset.jobId = row.job_id;
             tr.tabIndex = 0;
@@ -798,7 +808,7 @@ function renderToday(rows) {
             addCell(tr, formatKst(row.captured_at));
             addCell(tr).append(decisionBadge("UNKNOWN")); // 재검수는 판정불가 결과에만 있음
             addCell(tr).append(decisionBadge(row.review_decision));
-            addCell(tr, row.note || "-").className = "cell-wrap";
+            addCell(tr, row.note || "-"); // 긴 비고는 한 줄로 줄이고 마우스를 올리면 전체
             addCell(tr, row.reviewer_name);
             addCell(tr, formatKst(row.reviewed_at));
             const final = addCell(tr);
@@ -813,10 +823,14 @@ function renderToday(rows) {
             return tr;
         })
     );
+    fillRows(todayTableBody, TODAY_COLUMNS, TODAY_PAGE_SIZE); // 마지막 쪽도 8줄
+    markClipped(todayTableBody);
 }
 
 function showTodayError() {
+    todayPager.slice([]); // 쪽 버튼은 안 보이게 (자리는 그대로)
     renderTableMessage(todayTableBody, TODAY_COLUMNS, "오늘 재검수를 불러오지 못했습니다.");
+    fillRows(todayTableBody, TODAY_COLUMNS, TODAY_PAGE_SIZE);
     todaySummary.textContent = "-";
     todayTableBody.querySelector("td").append(retryButton(loadToday));
 }

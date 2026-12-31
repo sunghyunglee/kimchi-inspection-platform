@@ -1701,6 +1701,24 @@ class InspectionHistoryAPITest(APITestCase):
         self.assertEqual(len(response.data["results"]), 50)
         self.assertIsNotNone(response.data["next"])
 
+    def test_page_size_param(self):
+        # 화면이 page_size로 한 쪽 줄 수를 정함 (검사 이력 20 · 재검수 대기 8)
+        for minute in range(20):
+            self.make_job(13, minute, status=JobStatus.FAILED)
+        response = self.get_list(page_size=20)
+        self.assertEqual(response.data["count"], 26)
+        self.assertEqual(len(response.data["results"]), 20)
+        response = self.get_list(page_size=20, page=2)
+        self.assertEqual(len(response.data["results"]), 6)
+        self.assertIsNone(response.data["next"])
+
+    def test_page_size_capped_at_50(self):
+        # 50보다 크게 달라고 해도 50행까지만
+        for minute in range(50):
+            self.make_job(13, minute, status=JobStatus.FAILED)
+        response = self.get_list(page_size=500)
+        self.assertEqual(len(response.data["results"]), 50)
+
     def test_detail_has_detections_review_corrections(self):
         self.client.force_authenticate(self.worker)
         url = reverse("inspection-detail", args=[self.corrected.id])

@@ -74,7 +74,7 @@
 
     <div class="live-judge">
         <!-- SCR-02-E06 판정 프레임 · E07 판정 상세 · E08 최근 판정 목록 -->
-        <section id="judgePanel" class="panel">
+        <section id="judgePanel" class="panel panel-fill">
             <div class="panel-head">
                 <h2>실시간 판정</h2>
                 <p class="muted panel-hint">검사 간격마다 1건 · 행을 누르면 상세</p>
@@ -84,9 +84,9 @@
                     <div class="frame-stage">
                         <img id="frameImage" alt="판정 사진" hidden>
                         <div id="frameOverlay" class="frame-overlay"></div>
+                        <div id="frameEmpty" class="frame-empty">불러오는 중…</div>
                     </div>
-                    <div id="frameEmpty" class="frame-empty">불러오는 중…</div>
-                    <figcaption id="frameCaption" class="muted"></figcaption>
+                    <figcaption id="frameCaption" class="muted clip"></figcaption>
                 </figure>
                 <div id="detailBox" class="detail-box">
                     <div class="detail-head">
@@ -96,21 +96,24 @@
                         <button type="button" id="latestButton" class="btn-ghost btn-small" hidden>최신으로</button>
                     </div>
                     <p id="detailSub" class="muted"></p>
-                    <dl id="detailInfo" class="info-list">
-                        <dt>예측</dt><dd id="detailPredicted">-</dd>
-                        <dt>이물</dt><dd id="detailObjects">-</dd>
-                        <dt>판정 근거</dt><dd id="detailReasons">-</dd>
-                        <dt>모델·규칙</dt><dd id="detailModel">-</dd>
-                        <dt>요청키</dt><dd id="detailRequestKey">-</dd>
-                        <dt>원본 프레임</dt><dd id="detailFrameRef">-</dd>
-                        <dt>저장 시각</dt><dd id="detailRecordedAt">-</dd>
-                        <dt>재검수·정정</dt><dd id="detailReview">-</dd>
-                    </dl>
-                    <p id="detailFailure" class="detail-failure" hidden></p>
+                    <!-- 정보 목록 · 실패 사유는 같은 자리에 겹쳐 둠 (하나만 보임, 칸 높이 같음) -->
+                    <div class="slot-stack">
+                        <dl id="detailInfo" class="info-list is-oneline">
+                            <dt>예측</dt><dd id="detailPredicted">-</dd>
+                            <dt>이물</dt><dd id="detailObjects">-</dd>
+                            <dt>판정 근거</dt><dd id="detailReasons">-</dd>
+                            <dt>모델·규칙</dt><dd id="detailModel">-</dd>
+                            <dt>요청키</dt><dd id="detailRequestKey">-</dd>
+                            <dt>원본 프레임</dt><dd id="detailFrameRef">-</dd>
+                            <dt>저장 시각</dt><dd id="detailRecordedAt">-</dd>
+                            <dt>재검수·정정</dt><dd id="detailReview">-</dd>
+                        </dl>
+                        <p id="detailFailure" class="detail-failure clip is-off"></p>
+                    </div>
                 </div>
             </div>
-            <div class="table-wrap">
-                <table id="recentTable" class="data-table recent-table">
+            <div id="recentBox" class="table-wrap">
+                <table id="recentTable" class="data-table recent-table fixed-table">
                     <thead>
                         <tr>
                             <th>시각</th>
@@ -124,28 +127,32 @@
                     </tbody>
                 </table>
             </div>
+            <!-- 최근 판정 한 쪽 5줄 (1쪽 = 최신), 칸 맨 아래 같은 자리 -->
+            <div class="panel-foot">
+                <nav id="recentPager" class="pager is-idle" aria-label="최근 판정 쪽"></nav>
+            </div>
         </section>
     </div>
 
     <div class="live-alerts">
         <!-- SCR-02-E09 경보 (작업자 화면에는 수동 해소 버튼 없음) -->
-        <section id="alertsPanel" class="panel">
+        <section id="alertsPanel" class="panel panel-fill">
             <div class="panel-head">
                 <h2>경보</h2>
                 <span id="openAlertCount" class="muted">-</span>
             </div>
-            <ul id="openAlertList" class="alert-list"></ul>
-            <ul id="resolvedAlertList" class="alert-list is-resolved"></ul>
-            <!-- 한 쪽 5장 (열린 경보 → 오늘 해소된 경보), 한 쪽뿐이면 숨김 -->
-            <nav id="alertPager" class="pager alert-pager" aria-label="경보 쪽" hidden>
-                <span id="alertPagerSummary" class="muted"></span>
-                <div class="pager-buttons">
-                    <button type="button" id="alertPrev" class="pager-button" data-step="-1" aria-label="이전 쪽">‹</button>
-                    <span id="alertPageText" class="alert-page-text"></span>
-                    <button type="button" id="alertNext" class="pager-button" data-step="1" aria-label="다음 쪽">›</button>
-                </div>
-            </nav>
-            <p id="alertSummary" class="muted table-note">-</p>
+            <!-- 열린 경보가 없을 때 한 줄: 쪽 목록 밖이라 모든 쪽에서 같은 자리 (열린 경보가 있으면 안 보이게만, 자리는 그대로) -->
+            <p id="alertEmpty" class="muted alert-empty is-off"></p>
+            <!-- 한 쪽 8장 (열린 경보 → 오늘 해소된 경보) -->
+            <div id="alertBox">
+                <ul id="openAlertList" class="alert-list"></ul>
+                <ul id="resolvedAlertList" class="alert-list is-resolved"></ul>
+            </div>
+            <!-- 요약 글 다음 쪽 버튼: 쪽 버튼이 옆 칸(실시간 판정)의 쪽 버튼과 같은 줄 -->
+            <div class="panel-foot">
+                <p id="alertSummary" class="muted table-note">-</p>
+                <nav id="alertPager" class="pager is-idle" aria-label="경보 쪽"></nav>
+            </div>
         </section>
     </div>
 

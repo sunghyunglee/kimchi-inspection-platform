@@ -3,7 +3,8 @@
 // 나머지는 화면을 그리는 도우미. 사용자 값과 API 값은 textContent로만 넣는다
 // 자동 갱신 없음: [조회] · 쪽 이동 · 정정 저장 뒤에만 다시 불러온다 (시계만 1초)
 // 판정 배지 · 판정 근거 글자 · 이물 박스는 judgment.js (SCR-02와 같은 모양)
-const PAGE_SIZE = 50; // 서버 HistoryPagination과 같음
+const PAGE_SIZE = 20; // 한 쪽 줄 수: page_size로 서버에 보냄 (서버 기본 50, 화면은 오른쪽 상세 칸 높이에 맞춰 20)
+const DETAIL_PAGE_SIZE = 5; // 결과 상세의 이물 목록 · 정정 이력 한 쪽 줄 수
 const LIST_COLUMNS = 7;
 const DECISION_VALUES = ["OK", "NG", "UNKNOWN", "FAILED"]; // AI 판정 필터 (FAILED = 검사 실패 줄)
 const FINAL_VALUES = ["OK", "NG"];
@@ -46,10 +47,26 @@ let listLoading = false; // 목록 불러오는 중 ([조회] 잠금)
 let listAgain = null; // 불러오는 중에 다시 부르면 끝난 뒤 한 번 더 ({ selectFirst })
 let saving = false; // 정정 저장 요청 중 (취소 · Esc 막음)
 let frameStatus = "none"; // 판정 사진 상태: none · loading · ok · error
+// 결과 상세의 이물 목록 · 정정 이력 쪽 나누기 (ui.js). 다른 검사를 고르면 1쪽부터
+const objectsPager = createListPager(
+    document.getElementById("objectsPager"),
+    DETAIL_PAGE_SIZE,
+    () => detail && renderObjects(detail)
+);
+const correctionPager = createListPager(
+    document.getElementById("correctionPager"),
+    DETAIL_PAGE_SIZE,
+    () => detail && renderCorrections(detail)
+);
+let pagedJobId = null; // 이물 · 정정 쪽 번호가 가리키는 검사 요청 id
 
 // ---------- 화면 진입 ----------
 
 async function initHistoryPage() {
+    // 불러오기 전에도 표 자리를 다 잡아 둠 (목록 20줄 · 이물 5줄 · 정정 5줄)
+    fillRows(historyTableBody, LIST_COLUMNS, PAGE_SIZE);
+    fillRows(document.getElementById("objectsTableBody"), 4, DETAIL_PAGE_SIZE);
+    fillRows(document.getElementById("correctionTableBody"), 5, DETAIL_PAGE_SIZE);
     me = await loadCurrentUser(); // 작업자 · 관리자 모두 (정정 버튼만 관리자)
     if (!me) {
         return;
@@ -124,6 +141,7 @@ function buildQuery(filters, pageNo) {
         }
     });
     params.set("page", String(pageNo));
+    params.set("page_size", String(PAGE_SIZE));
     return params.toString();
 }
 
@@ -265,12 +283,15 @@ async function failedCount(count, failedResponse) {
 }
 
 // 목록 줄: 촬영 시각 · 카메라 · AI 판정 · 최종 판정(+ 출처) · 최고 신뢰도 · 검출 · 모델
+// 마지막 쪽 · 0건도 빈 줄을 채워 언제나 PAGE_SIZE줄 (ui.js fillRows)
 function renderHistory(rows) {
     if (!rows.length) {
         renderTableMessage(historyTableBody, LIST_COLUMNS, "조건에 맞는 검사가 없습니다.");
-        return;
+    } else {
+        historyTableBody.replaceChildren(...rows.map(renderRow));
     }
-    historyTableBody.replaceChildren(...rows.map(renderRow));
+    fillRows(historyTableBody, LIST_COLUMNS, PAGE_SIZE);
+    markClipped(historyTableBody);
 }
 
 function renderRow(row) {
@@ -307,10 +328,10 @@ function renderSummary(count, failed) {
     listSummary.textContent = count ? `${text} · 최신순` : text;
 }
 
-// 쪽 버튼: ‹ · 1 · … · 지금 앞뒤 2개 · … · 끝 · › (1쪽뿐이면 숨김, 결정 ⑤)
+// 쪽 버튼: ‹ · 1 · … · 지금 앞뒤 2개 · … · 끝 · › (1쪽뿐이면 안 보이게, 자리는 그대로, 결정 ⑤)
 function renderPager(count, current) {
     const last = Math.max(1, Math.ceil(count / PAGE_SIZE));
-    pager.hidden = last === 1;
+    setPagerIdle(pager, last === 1);
     if (last === 1) {
         return;
     }
@@ -390,8 +411,9 @@ async function goPage(pageNo) {
 
 function showListMessage(text) {
     renderTableMessage(historyTableBody, LIST_COLUMNS, text);
+    fillRows(historyTableBody, LIST_COLUMNS, PAGE_SIZE);
     listSummary.textContent = "-";
-    pager.hidden = true;
+    setPagerIdle(pager, true);
 }
 
 // 네트워크 · 500: 목록 자리에 문구 + [다시 시도] (이전 상세는 그대로)
@@ -481,8 +503,8 @@ async function openDetail(jobId) {
 // 상세 자리 문구 (빈 상태 · 404 · 오류). retryJobId가 있으면 [다시 시도]
 function showDetailMessage(text, retryJobId = null) {
     detail = null;
-    resultDetail.hidden = true;
-    failureDetail.hidden = true;
+    resultDetail.classList.add("is-off");
+    failureDetail.classList.add("is-off");
     setText("detailTitle", "상세");
     setText("detailIds", "");
     detailEmpty.textContent = text;
@@ -497,11 +519,13 @@ function onDetailRetry() {
     openDetail(Number(detailRetry.dataset.jobId));
 }
 
+// 안내 · 결과 상세 · 실패 상세는 같은 자리에 겹쳐 두고 하나만 보임 (is-off: 자리는 남김)
+// → 자리 높이가 언제나 가장 큰 칸(결과 상세)이라 어떤 줄을 골라도 상세 칸 크기가 같음
 function showDetailArea(area) {
     detailEmpty.hidden = true;
     detailRetry.hidden = true;
-    resultDetail.hidden = area !== resultDetail;
-    failureDetail.hidden = area !== failureDetail;
+    resultDetail.classList.toggle("is-off", area !== resultDetail);
+    failureDetail.classList.toggle("is-off", area !== failureDetail);
 }
 
 // SCR-03-1 결과 상세 (E05~E10)
@@ -511,11 +535,17 @@ function renderResultDetail(data) {
     setText("detailIds", `요청 #${data.id} · 결과 #${data.event_id}`);
     renderFrame(data);
     renderFlow(data);
+    if (pagedJobId !== data.id) {
+        objectsPager.page = 1;
+        correctionPager.page = 1;
+        pagedJobId = data.id;
+    }
     renderObjects(data);
     renderReview(data);
     renderCorrections(data);
     renderCorrectionButton(data);
     renderWorkerTodo(data);
+    markClipped(resultDetail);
     if (correctionDialog.open) {
         fillCorrectionBefore(data); // 정정 400 뒤 다시 부른 상세: 정정 전 판정을 새 값으로
     }
@@ -595,28 +625,31 @@ function setFlowStep(step, ...nodes) {
 // E07 이물 목록: 번호 = class_id, 좌표는 정수로 반올림
 function renderObjects(data) {
     const body = document.getElementById("objectsTableBody");
-    if (!data.detections.length) {
+    const shown = objectsPager.slice(data.detections);
+    if (!shown.length) {
         renderTableMessage(body, 4, "검출된 이물 없음");
-        return;
+    } else {
+        body.replaceChildren(
+            ...shown.map((d) => {
+                const tr = document.createElement("tr");
+                addCell(tr, String(d.class_id));
+                addCell(tr, d.class_name);
+                addCell(tr, d.box_confidence.toFixed(2));
+                addCell(tr, `[${d.bbox.map((value) => Math.round(value)).join(", ")}]`);
+                return tr;
+            })
+        );
     }
-    body.replaceChildren(
-        ...data.detections.map((d) => {
-            const tr = document.createElement("tr");
-            addCell(tr, String(d.class_id));
-            addCell(tr, d.class_name);
-            addCell(tr, d.box_confidence.toFixed(2));
-            addCell(tr, `[${d.bbox.map((value) => Math.round(value)).join(", ")}]`);
-            return tr;
-        })
-    );
+    fillRows(body, 4, DETAIL_PAGE_SIZE); // 0 ~ 5개 어느 쪽이든 5줄 → 아래 재검수 결과 · 정정 이력이 안 움직임
+    markClipped(body);
 }
 
-// E08 재검수 결과
+// E08 재검수 결과: 정보 3줄과 안내 한 줄을 같은 자리에 겹쳐 둠 (재검수가 있든 없든 칸 높이 같음)
 function renderReview(data) {
     const info = document.getElementById("reviewInfo");
     const empty = document.getElementById("reviewEmpty");
-    info.hidden = !data.review;
-    empty.hidden = Boolean(data.review);
+    info.classList.toggle("is-off", !data.review);
+    empty.classList.toggle("is-off", Boolean(data.review));
     if (!data.review) {
         if (data.decision === "UNKNOWN") {
             // 재검수 화면(SCR-04)에서 이 결과 줄을 골라 엶 (주소 번호 = 검사 결과 id)
@@ -637,21 +670,24 @@ function renderReview(data) {
 // E09 정정 이력 (오래된 순)
 function renderCorrections(data) {
     const body = document.getElementById("correctionTableBody");
-    if (!data.corrections.length) {
+    const shown = correctionPager.slice(data.corrections);
+    if (!shown.length) {
         renderTableMessage(body, 5, "정정 없음");
-        return;
+    } else {
+        body.replaceChildren(
+            ...shown.map((c) => {
+                const tr = document.createElement("tr");
+                addCell(tr, formatKst(c.corrected_at));
+                addCell(tr).append(decisionBadge(c.before_decision));
+                addCell(tr).append(decisionBadge(c.after_decision));
+                addCell(tr, c.correction_reason); // 긴 사유는 한 줄로 줄이고 마우스를 올리면 전체
+                addCell(tr, c.corrected_by_name);
+                return tr;
+            })
+        );
     }
-    body.replaceChildren(
-        ...data.corrections.map((c) => {
-            const tr = document.createElement("tr");
-            addCell(tr, formatKst(c.corrected_at));
-            addCell(tr).append(decisionBadge(c.before_decision));
-            addCell(tr).append(decisionBadge(c.after_decision));
-            addCell(tr, c.correction_reason).className = "cell-wrap";
-            addCell(tr, c.corrected_by_name);
-            return tr;
-        })
-    );
+    fillRows(body, 5, DETAIL_PAGE_SIZE);
+    markClipped(body);
 }
 
 // SCR-03-2-E01 [판정 정정]: 관리자만, 최종 판정 UNKNOWN이면 꺼짐 (결정 ⑨ · ⑫)
@@ -669,12 +705,14 @@ function renderCorrectionButton(data) {
 }
 
 // E10 작업자 할 일: 최종 NG인데 AI 판정은 NG가 아닐 때만 (결정 ⑧)
+// 띠는 사진 옆 칸(판정 정보 아래)에 있어 나타나도 아래 이물 목록이 안 움직임
 function renderWorkerTodo(data) {
     const todo = document.getElementById("workerTodo");
-    todo.hidden = !(data.final_decision === "NG" && data.decision !== "NG");
-    todo.textContent = todo.hidden
-        ? ""
-        : `작업자 할 일: 최종 판정이 NG로 바뀐 배추는 ${formatMinute(data.captured_at)} 전후로 다음 공정에 넘어간 바구니에서 찾아 회수 · 폐기합니다.`;
+    const show = data.final_decision === "NG" && data.decision !== "NG";
+    todo.classList.toggle("is-off", !show);
+    todo.textContent = show
+        ? `작업자 할 일: 최종 판정이 NG로 바뀐 배추는 ${formatMinute(data.captured_at)} 전후로 다음 공정에 넘어간 바구니에서 찾아 회수 · 폐기합니다.`
+        : "";
 }
 
 // SCR-03-3 검사 실패 상세 (E03 · E04): 결과가 없어 사진 · 정정 버튼 없음
@@ -694,6 +732,7 @@ function renderFailureDetail(data) {
         "failureTodo",
         `작업자 할 일: ${formatMinute(data.scheduled_at)}에 지나간 배추를 눈으로 확인하고, 종료 보고 특이사항에 적습니다. 화면에서 따로 입력하는 것은 없습니다.`
     );
+    markClipped(failureDetail);
 }
 
 // ---------- 판정 정정 모달 (SCR-03-2, 관리자) ----------
