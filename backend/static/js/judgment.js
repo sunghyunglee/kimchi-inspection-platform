@@ -34,11 +34,15 @@ function reasonText(code) {
     return code;
 }
 
+// 사진 틀 가로 : 세로 (style.css .frame-stage aspect-ratio와 같은 값, 검사 카메라 사진 1464 × 1000)
+const FRAME_RATIO = 1464 / 1000;
+
 // 이물 박스: bbox [x1, y1, x2, y2] 사진 픽셀 → 사진 원래 크기(naturalWidth · naturalHeight) 대비 %
 // 사진이 다 불러와진 뒤(load) 부른다. 박스 색은 AI 판정(decision)으로 정함
 function drawDetectionBoxes(overlay, image, detections, decision) {
     const width = image.naturalWidth;
     const height = image.naturalHeight;
+    fitFrameImage(image, overlay);
     overlay.dataset.decision = decision;
     overlay.replaceChildren(
         ...detections.map((d) => {
@@ -49,6 +53,9 @@ function drawDetectionBoxes(overlay, image, detections, decision) {
             box.style.top = `${(y1 / height) * 100}%`;
             box.style.width = `${((x2 - x1) / width) * 100}%`;
             box.style.height = `${((y2 - y1) / height) * 100}%`;
+            // 이름표가 사진 밖으로 안 나가게: 위 끝에 붙은 박스는 박스 안쪽 위에, 오른쪽에 있는 박스는 오른쪽 끝에 맞춤
+            box.classList.toggle("label-inside", y1 / height < 0.06);
+            box.classList.toggle("label-right", x1 / width > 0.6);
             const label = document.createElement("span");
             label.className = "bbox-label";
             label.textContent = `${d.class_name} ${d.box_confidence.toFixed(2)}`;
@@ -56,4 +63,25 @@ function drawDetectionBoxes(overlay, image, detections, decision) {
             return box;
         })
     );
+}
+
+// 사진 틀(frame-stage)은 언제나 같은 크기라 사진이 있든 없든 · 불러오는 중이든 아래 내용이 안 움직임
+// 사진 비율이 틀과 다르면 틀 가운데에 줄여 넣고, 박스 자리(overlay)도 사진이 그려진 자리에 맞춤
+function fitFrameImage(image, overlay) {
+    const ratio = image.naturalWidth / image.naturalHeight;
+    let width = 100;
+    let height = 100;
+    if (ratio > FRAME_RATIO) {
+        height = (FRAME_RATIO / ratio) * 100;
+    } else {
+        width = (ratio / FRAME_RATIO) * 100;
+    }
+    const place = {
+        left: `${(100 - width) / 2}%`,
+        top: `${(100 - height) / 2}%`,
+        width: `${width}%`,
+        height: `${height}%`,
+    };
+    Object.assign(image.style, place);
+    Object.assign(overlay.style, place);
 }

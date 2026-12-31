@@ -3,7 +3,8 @@
 // 나머지는 화면을 그리는 도우미. 사용자 값과 API 값은 textContent로만 넣는다
 // WebSocket 전까지 실시간 현황을 10초마다 다시 불러온다 (10번 단계에서 connectWs()가 이 타이머를 대신함)
 const REFRESH_SEC = 10;
-const ALERT_PAGE_SIZE = 5; // 경보 칸 한 쪽 카드 수 (열린 경보 → 오늘 해소된 경보 순서)
+const ALERT_PAGE_SIZE = 8; // 경보 칸 한 쪽 카드 수 (열린 경보 → 오늘 해소된 경보 순서)
+const RECENT_PAGE_SIZE = 5; // 최근 판정 표 한 쪽 줄 수 (서버가 주는 최근 20건 → 4쪽)
 const ALERT_TYPE_TEXT = {
     UNKNOWN: "UNKNOWN",
     INSPECTION_GAP: "검사 공백",
@@ -42,12 +43,23 @@ let shownJobId = null; // 상세 칸에 보이는(또는 불러온) 검사 요�
 let detailRequestId = null; // 마지막으로 요청한 상세 id (늦게 온 응답은 버림)
 let detail = null; // 상세 칸에 보이는 상세 응답
 let frameStatus = "none"; // 판정 사진 상태: none · loading · ok · error
-let alertPage = 1; // 경보 칸에 보이는 쪽 (10초 갱신 때 그대로)
 let knownOpenAlertIds = null; // 지난번 열린 경보 id (새 경보가 열리면 1쪽으로)
+// 쪽 나누기 (ui.js): 쪽을 넘기면 서버에 다시 묻지 않고 마지막 실시간 현황으로 다시 그림, 10초 갱신 때는 보던 쪽 그대로
+const recentPager = createListPager(
+    document.getElementById("recentPager"),
+    RECENT_PAGE_SIZE,
+    () => live && renderRecent(live)
+);
+const alertPager = createListPager(
+    document.getElementById("alertPager"),
+    ALERT_PAGE_SIZE,
+    () => live && renderAlerts(live)
+);
 
 // ---------- 화면 진입 ----------
 
 async function initInspectionPage() {
+    fillRows(recentTableBody, 4, RECENT_PAGE_SIZE); // 불러오기 전에도 표 자리 5줄
     const me = await loadCurrentUser(); // 작업자 · 관리자 모두 (역할 제한 없음)
     if (!me) {
         return;
@@ -60,7 +72,6 @@ async function initInspectionPage() {
     latestButton.addEventListener("click", clearSelection);
     frameImage.addEventListener("load", onFrameLoad);
     frameImage.addEventListener("error", onFrameError);
-    document.getElementById("alertPager").addEventListener("click", onAlertPagerClick);
     document.addEventListener("visibilitychange", onVisibilityChange);
     await reloadLive();
     startAutoRefresh();
@@ -368,21 +379,26 @@ async function stopSession() {
 
 // ---------- E08 최근 판정 목록 ----------
 
+// 최근 20건 + 사이의 검사 공백 띠 줄을 한 쪽 RECENT_PAGE_SIZE줄씩 (1쪽 = 최신)
+// 마지막 쪽 · 0건도 빈 줄을 채워 언제나 RECENT_PAGE_SIZE줄 (ui.js fillRows)
 function renderRecent(data) {
     const rows = data.recent;
     if (!rows.length) {
+        recentPager.slice([]);
         renderTableMessage(recentTableBody, 4, "검사 결과가 없습니다.");
-        return;
+    } else {
+        const gaps = gapRows(data, rowTime(rows[rows.length - 1]));
+        const lines = [];
+        rows.forEach((row) => {
+            while (gaps.length && new Date(gaps[0].gap_started_at) >= new Date(rowTime(row))) {
+                lines.push(renderGapRow(gaps.shift()));
+            }
+            lines.push(renderEvent(row));
+        });
+        recentTableBody.replaceChildren(...recentPager.slice(lines));
     }
-    const gaps = gapRows(data, rowTime(rows[rows.length - 1]));
-    const fragment = document.createDocumentFragment();
-    rows.forEach((row) => {
-        while (gaps.length && new Date(gaps[0].gap_started_at) >= new Date(rowTime(row))) {
-            fragment.append(renderGapRow(gaps.shift()));
-        }
-        fragment.append(renderEvent(row));
-    });
-    recentTableBody.replaceChildren(fragment);
+    fillRows(recentTableBody, 4, RECENT_PAGE_SIZE);
+    markClipped(recentTableBody);
 }
 
 // 결과 줄 시각 = 촬영 시각, 검사 실패 줄은 회차시각
@@ -532,13 +548,15 @@ function renderDetail(data) {
         "detailFinal",
         !failed && data.final_decision !== data.decision ? `→ 최종 ${data.final_decision}` : ""
     );
+    // 정보 목록과 실패 사유는 같은 자리에 겹쳐 두고 하나만 보임 (is-off: 자리는 남김 → 상세 칸 높이 같음)
     const info = document.getElementById("detailInfo");
     const failure = document.getElementById("detailFailure");
-    info.hidden = failed;
-    failure.hidden = !failed;
+    info.classList.toggle("is-off", failed);
+    failure.classList.toggle("is-off", !failed);
     if (failed) {
         setText("detailSub", "");
         failure.textContent = `사유 ${data.error_message} · 요청키 ${data.request_key} · 재시도 ${data.retry_count}회`;
+        markClipped(document.getElementById("detailBox"));
         return;
     }
     setText("detailSub", data.detect_count ? `이물 ${data.detect_count}개` : "이물 없음");
@@ -564,8 +582,9 @@ function renderDetail(data) {
     const review = reviewText(data);
     const reviewCell = document.getElementById("detailReview");
     reviewCell.textContent = review;
-    reviewCell.hidden = !review;
-    reviewCell.previousElementSibling.hidden = !review; // 재검수 · 정정이 있을 때만
+    reviewCell.classList.toggle("is-off", !review); // 재검수 · 정정이 있을 때만 보임 (줄 자리는 늘 남김)
+    reviewCell.previousElementSibling.classList.toggle("is-off", !review);
+    markClipped(document.getElementById("detailBox"));
 }
 
 // "재검수 OK · 김작업 10:16" / "정정 NG · 박관리 10:20" (정정은 가장 최근 것)
@@ -600,13 +619,13 @@ function renderNoResult() {
 }
 
 function clearDetailInfo() {
-    document.getElementById("detailInfo").hidden = false;
-    document.getElementById("detailFailure").hidden = true;
+    document.getElementById("detailInfo").classList.remove("is-off");
+    document.getElementById("detailFailure").classList.add("is-off");
     document.querySelectorAll("#detailInfo dd").forEach((cell) => {
         cell.textContent = "-";
         cell.title = "";
-        cell.hidden = false;
-        cell.previousElementSibling.hidden = false;
+        cell.classList.remove("is-off");
+        cell.previousElementSibling.classList.remove("is-off");
     });
 }
 
@@ -685,58 +704,25 @@ function renderAlerts(data) {
     const open = data.open_alerts;
     const resolved = data.resolved_alerts_today;
     if (knownOpenAlertIds && open.some((alert) => !knownOpenAlertIds.has(alert.id))) {
-        alertPage = 1;
+        alertPager.page = 1;
     }
     knownOpenAlertIds = new Set(open.map((alert) => alert.id));
-    const total = open.length + resolved.length;
-    const lastPage = Math.max(1, Math.ceil(total / ALERT_PAGE_SIZE));
-    alertPage = Math.min(alertPage, lastPage); // 해소 목록이 줄어 쪽 수가 줄면 마지막 쪽
-    const first = (alertPage - 1) * ALERT_PAGE_SIZE; // 이 쪽 첫 카드의 순번 (0부터, 열린 경보부터 셈)
-    const openShown = open.slice(first, first + ALERT_PAGE_SIZE);
-    const resolvedShown = resolved.slice(
-        Math.max(0, first - open.length),
-        first + ALERT_PAGE_SIZE - open.length
-    );
+    const shown = alertPager.slice([...open, ...resolved]);
+    const empty = document.getElementById("alertEmpty");
+    empty.classList.toggle("is-off", open.length > 0); // 열린 경보가 있으면 안 보이게만 (줄 자리는 남김)
+    empty.textContent = resolved.length ? "열린 경보가 없습니다." : "열린 경보 · 오늘 해소된 경보가 없습니다.";
     document.getElementById("openAlertList").replaceChildren(
-        ...(open.length
-            ? openShown.map((alert) => renderAlert(alert))
-            : alertPage === 1
-              ? [emptyItem("열린 경보가 없습니다.")]
-              : [])
+        ...shown.filter((alert) => alert.status === "OPEN").map((alert) => renderAlert(alert))
     );
     document.getElementById("resolvedAlertList").replaceChildren(
-        ...(resolved.length
-            ? resolvedShown.map((alert) => renderAlert(alert))
-            : alertPage === lastPage
-              ? [emptyItem("오늘 해소된 경보가 없습니다.")]
-              : [])
+        ...shown.filter((alert) => alert.status !== "OPEN").map((alert) => renderAlert(alert))
     );
-    renderAlertPager(total, lastPage);
+    markClipped(document.getElementById("alertBox"));
     setText("openAlertCount", `열림 ${open.length}`);
     setText(
         "alertSummary",
         `열림 ${open.length} · 오늘 해소 ${resolved.length} · 재검수 대기 ${data.kpi.review_waiting}`
     );
-}
-
-// 쪽 버튼 ‹ 2 / 19 › (한 쪽뿐이면 숨김). 모양은 검사 이력 · 재검수 화면의 쪽 버튼과 같음
-function renderAlertPager(total, lastPage) {
-    const first = (alertPage - 1) * ALERT_PAGE_SIZE + 1;
-    document.getElementById("alertPager").hidden = lastPage === 1;
-    setText("alertPagerSummary", `${total}건 중 ${first}–${Math.min(alertPage * ALERT_PAGE_SIZE, total)}`);
-    setText("alertPageText", `${alertPage} / ${lastPage}`);
-    document.getElementById("alertPrev").disabled = alertPage === 1;
-    document.getElementById("alertNext").disabled = alertPage === lastPage;
-}
-
-// 쪽 버튼: 서버에 다시 묻지 않고 마지막 실시간 현황으로 다시 그림
-function onAlertPagerClick(event) {
-    const button = event.target.closest("button[data-step]");
-    if (!button || button.disabled || !live) {
-        return;
-    }
-    alertPage += Number(button.dataset.step);
-    renderAlerts(live);
 }
 
 // 경보 카드 1개: 열린 것은 내용, 해소된 것은 해소 시각과 방식. 작업자 화면에는 수동 해소 버튼 없음
@@ -760,6 +746,7 @@ function renderAlert(alert) {
     time.textContent = formatKst(alert.created_at);
     head.append(device, time);
     const body = document.createElement("p");
+    body.className = "clip"; // 한 줄 (긴 글은 … , 마우스를 올리면 전체)
     if (alert.status === "RESOLVED") {
         body.textContent = `해소 ${formatKst(alert.resolved_at)} · ${resolveText(alert)}`;
     } else if (alert.alert_type === "INSPECTION_GAP") {
@@ -770,11 +757,12 @@ function renderAlert(alert) {
     item.append(head, body);
     if (alert.status === "OPEN" && alert.alert_type === "UNKNOWN") {
         // 재검수 화면(SCR-04)에서 이 결과 줄을 골라 엶 (주소 번호 = 검사 결과 id)
+        // 머리줄 끝에 둠 → 버튼이 있는 카드도 높이가 같음
         const link = document.createElement("a");
         link.className = "btn-primary btn-small";
         link.href = `/inspection/reviews/?event=${alert.inference_event}`;
         link.textContent = "재검수 입력";
-        item.append(link);
+        head.append(link);
     }
     return item;
 }
@@ -789,13 +777,6 @@ function resolveText(alert) {
         return "재검수";
     }
     return AUTO_RESOLVE_TEXT[alert.alert_type] || "자동";
-}
-
-function emptyItem(text) {
-    const item = document.createElement("li");
-    item.className = "alert-empty muted";
-    item.textContent = text;
-    return item;
 }
 
 // ---------- E10 오늘 KPI · E01 재검수 대기 수 ----------

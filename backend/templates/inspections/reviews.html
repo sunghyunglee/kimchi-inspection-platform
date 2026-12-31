@@ -31,8 +31,8 @@
                 <h3>재검수 대기</h3>
                 <span id="queueSummary" class="muted panel-hint">불러오는 중…</span>
             </div>
-            <div class="table-wrap">
-                <table id="queueTable" class="data-table history-table">
+            <div id="queueBox" class="table-wrap">
+                <table id="queueTable" class="data-table history-table fixed-table">
                     <thead>
                         <tr>
                             <th>촬영 시각</th>
@@ -48,8 +48,8 @@
                     </tbody>
                 </table>
             </div>
-            <!-- 한 쪽 50행, 1쪽뿐이면 숨김 (SCR-03과 같은 쪽 버튼) -->
-            <nav id="queuePager" class="pager" aria-label="재검수 대기 쪽" hidden>
+            <!-- 한 쪽 8행, 1쪽뿐이면 숨김 (SCR-03과 같은 쪽 버튼) -->
+            <nav id="queuePager" class="pager is-idle" aria-label="재검수 대기 쪽">
                 <span id="queuePagerSummary" class="muted"></span>
                 <div id="queuePagerButtons" class="pager-buttons"></div>
             </nav>
@@ -62,8 +62,8 @@
                 <h3>오늘 처리한 재검수</h3>
                 <span id="todaySummary" class="muted panel-hint">불러오는 중…</span>
             </div>
-            <div class="table-wrap">
-                <table id="todayTable" class="data-table history-table">
+            <div id="todayBox" class="table-wrap">
+                <table id="todayTable" class="data-table history-table fixed-table">
                     <thead>
                         <tr>
                             <th>촬영</th>
@@ -80,6 +80,8 @@
                     </tbody>
                 </table>
             </div>
+            <!-- 한 쪽 8행, 1쪽뿐이면 숨김 (화면 안에서 나눔) -->
+            <nav id="todayPager" class="pager is-idle" aria-label="오늘 처리한 재검수 쪽"></nav>
         </section>
     </div>
 
@@ -89,27 +91,32 @@
             <h3 id="resultTitle">선택한 결과</h3>
             <span id="resultIds" class="muted panel-hint"></span>
         </div>
-        <p id="resultEmpty" class="muted">불러오는 중…</p>
-        <button type="button" id="resultRetry" class="btn-ghost btn-small" hidden>다시 시도</button>
-        <div id="resultBody" hidden>
-            <figure id="frameBox" class="frame-box">
-                <div class="frame-stage">
-                    <img id="frameImage" alt="재검수할 결과 사진" hidden>
-                    <div id="frameOverlay" class="frame-overlay"></div>
-                </div>
-                <div id="frameEmpty" class="frame-empty">사진 불러오는 중…</div>
-                <figcaption id="frameCaption" class="muted"></figcaption>
-            </figure>
-            <dl id="resultInfo" class="info-list">
-                <dt>AI 판정</dt><dd id="infoDecision">-</dd>
-                <dt>AI 라벨</dt><dd id="infoLabel">-</dd>
-                <dt>최고 신뢰도</dt><dd id="infoConfidence">-</dd>
-                <dt>판정 근거</dt><dd id="infoReasons">-</dd>
-                <dt>규칙 · 모델</dt><dd id="infoRule">-</dd>
-                <dt>이물</dt><dd><ul id="infoObjects" class="info-objects"></ul></dd>
-                <dt>경보</dt><dd id="infoAlert">-</dd>
-            </dl>
-            <p class="muted rule-note">사진은 판단을 돕는 참고 자료입니다. 재검수 판정은 작업자가 라인에서 꺼낸 실제 배추를 눈으로 보고 정합니다.</p>
+        <!-- 안내 문구 · 결과는 같은 자리에 겹쳐 둠 (하나만 보임, 결과를 골랐든 안 골랐든 칸 높이 같음) -->
+        <div class="slot-stack">
+            <div id="resultMessage">
+                <p id="resultEmpty" class="muted">불러오는 중…</p>
+                <button type="button" id="resultRetry" class="btn-ghost btn-small" hidden>다시 시도</button>
+            </div>
+            <div id="resultBody" class="is-off">
+                <figure id="frameBox" class="frame-box">
+                    <div class="frame-stage">
+                        <img id="frameImage" alt="재검수할 결과 사진" hidden>
+                        <div id="frameOverlay" class="frame-overlay"></div>
+                        <div id="frameEmpty" class="frame-empty">사진 불러오는 중…</div>
+                    </div>
+                    <figcaption id="frameCaption" class="muted clip"></figcaption>
+                </figure>
+                <dl id="resultInfo" class="info-list is-oneline">
+                    <dt>AI 판정</dt><dd id="infoDecision">-</dd>
+                    <dt>AI 라벨</dt><dd id="infoLabel">-</dd>
+                    <dt>최고 신뢰도</dt><dd id="infoConfidence">-</dd>
+                    <dt>판정 근거</dt><dd id="infoReasons">-</dd>
+                    <dt>규칙 · 모델</dt><dd id="infoRule">-</dd>
+                    <dt>이물</dt><dd id="infoObjects">-</dd>
+                    <dt>경보</dt><dd id="infoAlert">-</dd>
+                </dl>
+                <p class="muted rule-note">사진은 판단을 돕는 참고 자료입니다. 재검수 판정은 작업자가 라인에서 꺼낸 실제 배추를 눈으로 보고 정합니다.</p>
+            </div>
         </div>
     </section>
 

@@ -137,8 +137,11 @@ class CameraViewSet(viewsets.GenericViewSet):
 
 
 class HistoryPagination(PageNumberPagination):
-    # 검사 이력은 한 페이지 50행 (SCR-03-1-E04)
+    # 한 쪽 기본 50행, ?page_size=로 줄일 수 있음 (최대 50)
+    # 검사 이력 화면은 20행, 재검수 대기는 8행을 보냄 (SCR-03-1-E04)
     page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 50
 
 
 class InspectionViewSet(
@@ -146,7 +149,7 @@ class InspectionViewSet(
 ):
     """
     검사 이력 API (SCR-03-1·03-3, SCR-04, 로그인 사용자)
-    - GET /api/v1/inspections/?from=&to=&decision=&final=&page= : 목록, 검사 실패 줄 포함
+    - GET /api/v1/inspections/?from=&to=&decision=&final=&page=&page_size= : 목록, 검사 실패 줄 포함
     - GET /api/v1/inspections/{id}/ : 상세 (id = 검사 요청 id, AI 호출 시도 포함)
     - POST /api/v1/inspections/{id}/corrections/ : U-05 판정 정정 (관리자)
     """

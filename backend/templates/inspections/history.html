@@ -61,8 +61,8 @@
             <h2>검사 결과</h2>
             <p id="listSummary" class="muted panel-hint">불러오는 중…</p>
         </div>
-        <div class="table-wrap">
-            <table id="historyTable" class="data-table history-table">
+        <div id="historyBox" class="table-wrap">
+            <table id="historyTable" class="data-table history-table fixed-table">
                 <thead>
                     <tr>
                         <th>촬영 시각</th>
@@ -80,8 +80,8 @@
             </table>
         </div>
 
-        <!-- SCR-03-1-E04 쪽 (한 쪽 50행, 1쪽뿐이면 숨김) -->
-        <nav id="pager" class="pager" aria-label="쪽" hidden>
+        <!-- SCR-03-1-E04 쪽 (한 쪽 20행, 1쪽뿐이면 숨김). 목록 자리 높이를 지켜 쪽을 넘겨도 같은 자리 -->
+        <nav id="pager" class="pager is-idle" aria-label="쪽">
             <span id="pagerSummary" class="muted"></span>
             <div id="pagerButtons" class="pager-buttons"></div>
         </nav>
@@ -92,113 +92,125 @@
             <h2 id="detailTitle">상세</h2>
             <span id="detailIds" class="muted panel-hint"></span>
         </div>
-        <p id="detailEmpty" class="muted">왼쪽 목록에서 검사를 고르세요.</p>
-        <button type="button" id="detailRetry" class="btn-ghost btn-small" hidden>다시 시도</button>
-
-        <!-- SCR-03-1 결과 상세 (E05~E10) -->
-        <div id="resultDetail" hidden>
-            <!-- SCR-03-1-E06 판정 흐름 (AI → 재검수 → 정정 → 최종) -->
-            <ol id="decisionFlow" class="decision-flow">
-                <li data-step="ai"><span class="flow-label">AI 판정</span><span class="flow-value"></span></li>
-                <li data-step="review"><span class="flow-label">재검수 판정</span><span class="flow-value"></span></li>
-                <li data-step="correction"><span class="flow-label">정정</span><span class="flow-value"></span></li>
-                <li data-step="final" class="is-final"><span class="flow-label">최종 판정</span><span class="flow-value"></span></li>
-            </ol>
-            <div class="judge-top">
-                <!-- SCR-03-1-E05 원본 프레임 -->
-                <figure id="frameBox" class="frame-box">
-                    <div class="frame-stage">
-                        <img id="frameImage" alt="판정 사진" hidden>
-                        <div id="frameOverlay" class="frame-overlay"></div>
-                    </div>
-                    <div id="frameEmpty" class="frame-empty">사진 불러오는 중…</div>
-                    <figcaption id="frameCaption" class="muted"></figcaption>
-                </figure>
-                <!-- SCR-03-1-E06 판정 정보 -->
-                <dl id="resultInfo" class="info-list">
-                    <dt>판정 근거</dt><dd id="infoReasons">-</dd>
-                    <dt>AI 라벨 · 신뢰도</dt><dd id="infoLabel">-</dd>
-                    <dt>규칙 · 모델</dt><dd id="infoRule">-</dd>
-                    <dt>카메라</dt><dd id="infoDevice">-</dd>
-                    <dt>촬영 · 저장</dt><dd id="infoTimes">-</dd>
-                </dl>
+        <!-- 안내 · 결과 상세 · 실패 상세는 같은 자리에 겹쳐 둠 (하나만 보임, 상세 칸 높이 = 결과 상세) -->
+        <div class="slot-stack">
+            <div id="detailMessage">
+                <p id="detailEmpty" class="muted">왼쪽 목록에서 검사를 고르세요.</p>
+                <button type="button" id="detailRetry" class="btn-ghost btn-small" hidden>다시 시도</button>
             </div>
 
-            <!-- SCR-03-1-E10 작업자 할 일 (최종 NG인데 AI 판정은 NG가 아닐 때만, 두 역할 모두) -->
-            <p id="workerTodo" class="todo-band" hidden></p>
-
-            <!-- SCR-03-1-E07 이물 목록 -->
-            <section id="objectsBox" class="sub-panel">
-                <div class="panel-head">
-                    <h3>이물 목록</h3>
-                    <p class="muted panel-hint">검출 저장 기준 이상만 저장</p>
+            <!-- SCR-03-1 결과 상세 (E05~E10) -->
+            <div id="resultDetail" class="is-off">
+                <!-- SCR-03-1-E06 판정 흐름 (AI → 재검수 → 정정 → 최종) -->
+                <ol id="decisionFlow" class="decision-flow">
+                    <li data-step="ai"><span class="flow-label">AI 판정</span><span class="flow-value"></span></li>
+                    <li data-step="review"><span class="flow-label">재검수 판정</span><span class="flow-value"></span></li>
+                    <li data-step="correction"><span class="flow-label">정정</span><span class="flow-value"></span></li>
+                    <li data-step="final" class="is-final"><span class="flow-label">최종 판정</span><span class="flow-value"></span></li>
+                </ol>
+                <div class="judge-top">
+                    <!-- SCR-03-1-E05 원본 프레임 -->
+                    <figure id="frameBox" class="frame-box">
+                        <div class="frame-stage">
+                            <img id="frameImage" alt="판정 사진" hidden>
+                            <div id="frameOverlay" class="frame-overlay"></div>
+                            <div id="frameEmpty" class="frame-empty">사진 불러오는 중…</div>
+                        </div>
+                        <figcaption id="frameCaption" class="muted clip"></figcaption>
+                    </figure>
+                    <!-- 사진 옆 칸: 판정 정보 + 작업자 할 일 (사진보다 짧아 띠가 나타나도 아래가 안 움직임) -->
+                    <div class="judge-side">
+                        <!-- SCR-03-1-E06 판정 정보 -->
+                        <dl id="resultInfo" class="info-list is-oneline">
+                            <dt>판정 근거</dt><dd id="infoReasons">-</dd>
+                            <dt>AI 라벨 · 신뢰도</dt><dd id="infoLabel">-</dd>
+                            <dt>규칙 · 모델</dt><dd id="infoRule">-</dd>
+                            <dt>카메라</dt><dd id="infoDevice">-</dd>
+                            <dt>촬영 · 저장</dt><dd id="infoTimes">-</dd>
+                        </dl>
+                        <!-- SCR-03-1-E10 작업자 할 일 (최종 NG인데 AI 판정은 NG가 아닐 때만 보임, 두 역할 모두) -->
+                        <p id="workerTodo" class="todo-band is-off"></p>
+                    </div>
                 </div>
-                <div class="table-wrap">
-                    <table id="objectsTable" class="data-table">
-                        <thead>
-                            <tr>
-                                <th>번호</th>
-                                <th>종류</th>
-                                <th>신뢰도</th>
-                                <th>좌표</th>
-                            </tr>
-                        </thead>
-                        <tbody id="objectsTableBody"></tbody>
-                    </table>
-                </div>
-            </section>
 
-            <!-- SCR-03-1-E08 재검수 결과 -->
-            <section id="reviewBox" class="sub-panel">
-                <h3>재검수 결과</h3>
-                <dl id="reviewInfo" class="info-list">
-                    <dt>판정</dt><dd id="reviewDecision">-</dd>
-                    <dt>비고</dt><dd id="reviewNote">-</dd>
-                    <dt>재검수자 · 시각</dt><dd id="reviewBy">-</dd>
+                <!-- SCR-03-1-E07 이물 목록 -->
+                <section id="objectsBox" class="sub-panel">
+                    <div class="panel-head">
+                        <h3>이물 목록</h3>
+                        <p class="muted panel-hint">검출 저장 기준 이상만 저장</p>
+                    </div>
+                    <div id="objectsWrap" class="table-wrap">
+                        <table id="objectsTable" class="data-table fixed-table">
+                            <thead>
+                                <tr>
+                                    <th>번호</th>
+                                    <th>종류</th>
+                                    <th>신뢰도</th>
+                                    <th>좌표</th>
+                                </tr>
+                            </thead>
+                            <tbody id="objectsTableBody"></tbody>
+                        </table>
+                    </div>
+                    <nav id="objectsPager" class="pager is-idle" aria-label="이물 목록 쪽"></nav>
+                </section>
+
+                <!-- SCR-03-1-E08 재검수 결과 -->
+                <section id="reviewBox" class="sub-panel">
+                    <h3>재검수 결과</h3>
+                    <!-- 정보 3줄 · 안내 한 줄은 같은 자리에 겹쳐 둠 (재검수가 있든 없든 칸 높이 같음) -->
+                    <div class="slot-stack">
+                        <dl id="reviewInfo" class="info-list is-oneline">
+                            <dt>판정</dt><dd id="reviewDecision">-</dd>
+                            <dt>비고</dt><dd id="reviewNote">-</dd>
+                            <dt>재검수자 · 시각</dt><dd id="reviewBy">-</dd>
+                        </dl>
+                        <p id="reviewEmpty" class="muted is-off"></p>
+                    </div>
+                </section>
+
+                <!-- SCR-03-1-E09 정정 이력 · SCR-03-2-E01 판정 정정 버튼 (관리자만) -->
+                <section id="correctionBox" class="sub-panel">
+                    <div class="panel-head">
+                        <h3>정정 이력</h3>
+                        <p class="muted panel-hint">원래 값은 고치지 않고 한 줄씩 추가</p>
+                    </div>
+                    <div id="correctionWrap" class="table-wrap">
+                        <table id="correctionTable" class="data-table fixed-table">
+                            <thead>
+                                <tr>
+                                    <th>정정 시각</th>
+                                    <th>정정 전</th>
+                                    <th>정정 후</th>
+                                    <th>사유</th>
+                                    <th>정정자</th>
+                                </tr>
+                            </thead>
+                            <tbody id="correctionTableBody"></tbody>
+                        </table>
+                    </div>
+                    <nav id="correctionPager" class="pager is-idle" aria-label="정정 이력 쪽"></nav>
+                    <div class="correction-actions">
+                        <button type="button" id="correctionButton" class="btn-primary btn-small" hidden>판정 정정</button>
+                        <p id="correctionHint" class="muted"></p>
+                    </div>
+                </section>
+            </div>
+
+            <!-- SCR-03-3 검사 실패 상세 (E03 · E04) -->
+            <div id="failureDetail" class="is-off">
+                <dl id="failureInfo" class="info-list is-oneline">
+                    <dt>요청 시각</dt><dd id="failScheduled">-</dd>
+                    <dt>상태</dt><dd id="failStatus">-</dd>
+                    <dt>시도</dt><dd id="failAttempts">-</dd>
+                    <dt>오류</dt><dd id="failError">-</dd>
+                    <dt>실패 확정</dt><dd id="failFinished">-</dd>
+                    <dt>카메라</dt><dd id="failDevice">-</dd>
+                    <dt>요청 키</dt><dd id="failRequestKey">-</dd>
+                    <dt>사진 · AI 판정</dt><dd id="failPhoto">-</dd>
                 </dl>
-                <p id="reviewEmpty" class="muted" hidden></p>
-            </section>
-
-            <!-- SCR-03-1-E09 정정 이력 · SCR-03-2-E01 판정 정정 버튼 (관리자만) -->
-            <section id="correctionBox" class="sub-panel">
-                <div class="panel-head">
-                    <h3>정정 이력</h3>
-                    <p class="muted panel-hint">원래 값은 고치지 않고 한 줄씩 추가</p>
-                </div>
-                <div class="table-wrap">
-                    <table id="correctionTable" class="data-table">
-                        <thead>
-                            <tr>
-                                <th>정정 시각</th>
-                                <th>정정 전</th>
-                                <th>정정 후</th>
-                                <th>사유</th>
-                                <th>정정자</th>
-                            </tr>
-                        </thead>
-                        <tbody id="correctionTableBody"></tbody>
-                    </table>
-                </div>
-                <div class="correction-actions">
-                    <button type="button" id="correctionButton" class="btn-primary btn-small" hidden>판정 정정</button>
-                    <p id="correctionHint" class="muted"></p>
-                </div>
-            </section>
-        </div>
-
-        <!-- SCR-03-3 검사 실패 상세 (E03 · E04) -->
-        <div id="failureDetail" hidden>
-            <dl id="failureInfo" class="info-list">
-                <dt>요청 시각</dt><dd id="failScheduled">-</dd>
-                <dt>상태</dt><dd id="failStatus">-</dd>
-                <dt>시도</dt><dd id="failAttempts">-</dd>
-                <dt>오류</dt><dd id="failError">-</dd>
-                <dt>실패 확정</dt><dd id="failFinished">-</dd>
-                <dt>카메라</dt><dd id="failDevice">-</dd>
-                <dt>요청 키</dt><dd id="failRequestKey">-</dd>
-                <dt>사진 · AI 판정</dt><dd id="failPhoto">-</dd>
-            </dl>
-            <p id="failureTodo" class="todo-band"></p>
+                <p id="failureTodo" class="todo-band"></p>
+            </div>
         </div>
     </section>
 </div>
