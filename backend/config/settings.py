@@ -142,6 +142,10 @@ FRAME_DIR = MEDIA_ROOT / "frames"
 CAMERA_KEY = env("CAMERA_KEY", default="")
 # 사진 1장 최대 크기(바이트). 넘으면 413. 카메라 프로그램이 이 안으로 줄여 보냄
 CAMERA_MAX_BYTES = 2_000_000
+# 라즈베리파이 신호등이 1초마다 읽는 신호등 API (/api/v1/signal/status/, 읽기만)
+# 머리글 X-Signal-Key를 이 값과 비교. 비어 있으면 모두 거절(403). 카메라 키와 따로 둠 (서로의 API는 못 씀)
+# 값은 .env · Kubernetes Secret · Pi의 signal.key에만 둠 (저장소 · 로그에 넣지 않음)
+SIGNAL_KEY = env("SIGNAL_KEY", default="")
 
 # AI 서버 호출 (PL-02). AI_USE_MOCK이 True면 FastAPI를 부르지 않고 고정 응답을 씀
 AI_USE_MOCK = env.bool("AI_USE_MOCK", default=True)

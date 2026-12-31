@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>김치 검사 신호등</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #1b2333; color: #e6ebf2; }
+  main { max-width: 560px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #9aa7bb; font-size: 14px; margin: 0 0 20px; }
+  .lamps { display: flex; gap: 32px; justify-content: center; margin: 8px 0 20px; }
+  .lamp { text-align: center; color: #9aa7bb; font-size: 14px; }
+  .lamp i { display: block; width: 96px; height: 96px; border-radius: 50%; margin-bottom: 8px;
+            background: #2b3548; border: 3px solid #3a465c; }
+  .lamp.green.on i { background: #2ecc71; border-color: #7ff0ae; box-shadow: 0 0 28px #2ecc71; }
+  .lamp.red.on i { background: #e74c3c; border-color: #ff9d92; box-shadow: 0 0 28px #e74c3c; }
+  .buttons { display: flex; gap: 12px; margin-bottom: 16px; }
+  button { flex: 1; padding: 14px; font-size: 16px; border-radius: 8px; border: 1px solid #4a5870;
+           background: #26324a; color: #e6ebf2; cursor: pointer; }
+  button:hover { background: #31405e; }
+  ol { list-style: none; padding: 0; margin: 0; }
+  li { display: flex; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #2b3548; align-items: baseline; }
+  li b { min-width: 96px; }
+  li span { color: #9aa7bb; font-size: 14px; }
+  li .state { min-width: 48px; font-size: 14px; }
+  li[data-s="green"] .state { color: #2ecc71; }
+  li[data-s="red"] .state { color: #ff7b6e; }
+  li[data-s="checking"] .state { color: #f5c26b; }
+  .conn { font-size: 13px; color: #9aa7bb; margin-top: 16px; }
+  .conn.bad { color: #ff7b6e; }
+</style>
+</head>
+<body>
+<main>
+  <h1>김치 검사 신호등</h1>
+  <p class="sub" id="title">확인 전: [켜짐 확인] 또는 [꺼짐 확인]을 누르세요</p>
+  <div class="lamps">
+    <div class="lamp green" id="green"><i></i>초록</div>
+    <div class="lamp red" id="red"><i></i>빨강</div>
+  </div>
+  <div class="buttons">
+    <button data-path="/api/check/on">켜짐 확인</button>
+    <button data-path="/api/check/off">꺼짐 확인</button>
+  </div>
+  <ol id="items"></ol>
+  <p class="conn" id="conn">-</p>
+</main>
+<script>
+  const STATE_WORDS = { wait: "대기", checking: "확인 중", green: "초록", red: "빨강" };
+  const $ = (id) => document.getElementById(id);
+
+  function render(state) {
+    const check = state.check;
+    const lamp = check ? check.lamp : "off";
+    $("green").classList.toggle("on", lamp === "green");
+    $("red").classList.toggle("on", lamp === "red");
+    const conn = state.connection;
+    $("conn").textContent = `서버: ${conn.text} · 서버 시각 ${conn.server_now}`;
+    $("conn").classList.toggle("bad", !conn.ok);
+    if (!check) return;
+    const result = { green: "모두 확인", red: "멈춤 (다시 누르면 새로 확인)" }[check.result] || "확인 중";
+    $("title").textContent = `${check.title} · 기준 시각 ${check.t0} · ${result}`;
+    $("items").replaceChildren(...check.items.map((item, index) => {
+      const li = document.createElement("li");
+      li.dataset.s = item.state;
+      const name = document.createElement("b");
+      name.textContent = `${index + 1}. ${item.name}`;
+      const word = document.createElement("span");
+      word.className = "state";
+      word.textContent = STATE_WORDS[item.state];
+      const note = document.createElement("span");
+      note.textContent = item.note;
+      li.append(name, word, note);
+      return li;
+    }));
+  }
+
+  async function call(path, method = "GET") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const headers = method === "POST" ? { "X-Signal-Button": "1" } : {};
+      const response = await fetch(path, { method, headers, cache: "no-store", signal: controller.signal });
+      render(await response.json());
+    } catch (error) {
+      $("conn").textContent = "Pi 프로그램 연결 안 됨 (Pi에서 app.py · PC에서 tunnel.sh 확인)";
+      $("conn").classList.add("bad");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  document.querySelectorAll("button").forEach((button) =>
+    button.addEventListener("click", () => call(button.dataset.path, "POST")));
+  call("/api/state");
+  setInterval(() => call("/api/state"), 1000);
+</script>
+</body>
+</html>

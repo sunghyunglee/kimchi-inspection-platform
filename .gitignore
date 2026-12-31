@@ -56,3 +56,6 @@ celerybeat-schedule*
 # YOLO training (data/outputs 는 로컬에만)
 yolo/training/data/
 yolo/training/outputs/
+
+# 라즈베리파이 신호등 키 (send.sh가 Pi로 보냄, 저장소 안에서 돌려도 올라가지 않게)
+signal.key

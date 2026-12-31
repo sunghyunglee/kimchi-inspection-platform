@@ -1,10 +1,12 @@
 """
-마감 · 일별 통계 API의 입력 · 응답 모양: 마감 조건 확인(API-10), 일일 마감(API-11), 일별 통계(API-12)
+마감 · 일별 통계 API의 입력 · 응답 모양: 마감 조건 확인(API-10), 일일 마감(API-11), 일별 통계(API-12),
+라즈베리파이 신호등이 읽는 확인 값
 """
 
 from datetime import timedelta
 
-from apps.inspections.models import InspectionSession
+from apps.devices.models import Device
+from apps.inspections.models import InspectionJob, InspectionSession
 from apps.inspections.services import percent
 from django.utils import timezone
 from rest_framework import serializers
@@ -213,3 +215,66 @@ class DailyStatsSerializer(serializers.Serializer):
         fields = super().get_fields()
         # from은 파이썬 예약어라 여기서 추가 (응답에서 to 앞에 둠)
         return {"from": serializers.DateField(), **fields}
+
+
+# ---------- 신호등 확인 값 (라즈베리파이) ----------
+
+
+class SignalQuerySerializer(serializers.Serializer):
+    """
+    신호등 입력: job = Pi가 붙잡은 검사 요청 번호 (켜짐 6 · 7번이 같은 요청 한 건을 따라감). 없으면 가장 최근 요청
+    """
+
+    job = serializers.IntegerField(required=False, min_value=1)
+
+
+class SignalMonitorSerializer(serializers.ModelSerializer):
+    """
+    감시 카메라: 최종 수신 시각만 (켜짐 확인 2번)
+    """
+
+    class Meta:
+        model = Device
+        fields = ["last_seen_at"]
+
+
+class SignalSessionSerializer(serializers.ModelSerializer):
+    """
+    가장 최근 세션: 상태 · 시작 · 종료 · 검사 간격 (켜짐 3번, 꺼짐 1 · 2번)
+    """
+
+    class Meta:
+        model = InspectionSession
+        fields = ["status", "started_at", "ended_at", "interval_sec"]
+
+
+class SignalJobSerializer(serializers.ModelSerializer):
+    """
+    가장 최근 검사 요청: 상태와 시각만 (켜짐 5 · 6 · 7번). 오류 문구 · 사진 경로는 Pi 화면에 내보내지 않음
+    """
+
+    class Meta:
+        model = InspectionJob
+        fields = [
+            "id",
+            "status",
+            "captured_at",
+            "created_at",
+            "started_at",
+            "finished_at",
+        ]
+
+
+class SignalStatusSerializer(serializers.Serializer):
+    """
+    신호등 확인 값 응답: 서버 시각, 감시 카메라, 최근 세션, 오늘 최신 사진 시각, 최근 검사 요청,
+    열린 경보 수 · 오늘 재검수 대기 수. 없는 것은 null
+    """
+
+    now = serializers.DateTimeField()
+    monitor = SignalMonitorSerializer(allow_null=True)
+    session = SignalSessionSerializer(allow_null=True)
+    frame_at = serializers.DateTimeField(allow_null=True)
+    job = SignalJobSerializer(allow_null=True)
+    open_alerts = serializers.IntegerField()
+    pending_reviews = serializers.IntegerField()
