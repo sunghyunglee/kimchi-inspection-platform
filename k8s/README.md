@@ -145,7 +145,7 @@ k -n kimchi get secret kimchi-secret grafana-secret -o go-template='{{range .ite
 
 ## 검사 카메라
 
-- 검사 카메라 프로그램(Windows, 카메라는 USB)이 1초마다 `GET /api/v1/camera/capture-request/`로 물어봄: 가동 중인 검사가 있고 이번 회차에 요청도 사진도 아직 없으면 200 (`round_at` 회차 시각 · `interval_sec` 검사 간격), 아니면 204. [검사 시작] 직후 첫 회차를 바로 찍고, 그 뒤에는 검사 간격마다 1장
+- 검사 카메라 프로그램(Windows, 카메라는 USB, `edge/camera/README.md`)이 1초마다 `GET /api/v1/camera/capture-request/`로 물어봄: 가동 중인 검사가 있고 이번 회차에 요청도 사진도 아직 없으면 200 (`round_at` 회차 시각 · `interval_sec` 검사 간격), 아니면 204. [검사 시작] 직후 첫 회차를 바로 찍고, 그 뒤에는 검사 간격마다 1장
 - 찍은 사진은 `POST /api/v1/camera/frames/` (multipart 칸 `file`, JPEG 2,000,000바이트 이하) → 201 (`frame_ref` 저장 경로 · `bytes` · `sha256`). Django가 받은 시각으로 `frames/YYYY/MM/DD/HHMMSS.jpg`에 저장하고, 그 뒤는 시뮬레이터 사진과 같음 (Beat 검사 접수 → Worker → Jetson)
 - 사람 로그인 대신 머리글 `X-Camera-Key` = `.env`의 `CAMERA_KEY`. 키가 틀리거나 비어 있으면 403, 가동 중인 검사가 없으면 409, 큰 사진 413, JPEG가 아니면 400 (403 말고는 Django 로그 `frame.rejected`, 저장은 `frame.saved`)
 - Windows에서 부르는 주소: Django port-forward `http://127.0.0.1:18000` (끊기면 카메라 프로그램이 연결 오류를 보이고 다시 물어봄)
